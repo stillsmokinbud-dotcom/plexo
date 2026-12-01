@@ -80,6 +80,11 @@ declare module 'webtorrent' {
     /** Added by Plexo's patch: dials `address` again under `key`, shaking hands as `peerId` (hex),
      * so one peer can be reached over more than one network. Null if `key` is already there. */
     addTwinPeer(address: string, key: string, peerId: string): object | null
+    /** The web seeds (BEP 19) the .torrent names, set once it's parsed. */
+    urlList?: string[]
+    /** Adds a web seed: a URL, or a connection with its own `connId` (see webSeeds.ts). */
+    addWebSeed(urlOrConn: string | { connId: string }): void
+    destroyed: boolean
   }
 
   export default class WebTorrent extends EventEmitter {
@@ -104,6 +109,15 @@ declare module 'webtorrent' {
     /** Private: its listening server, where peers dial in. */
     _connPool: { tcpServer: import('node:net').Server } | null
   }
+}
+
+declare module 'webtorrent/lib/webconn.js' {
+  import type { Torrent, Wire } from 'webtorrent'
+  /** webtorrent's web seed: a wire that turns block requests into HTTP range requests. */
+  export default class WebConn {
+    constructor(url: string, torrent: Torrent)
+  }
+  export type { Wire }
 }
 
 declare module 'fs-chunk-store' {

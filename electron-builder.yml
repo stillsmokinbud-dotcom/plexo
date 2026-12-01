@@ -107,7 +107,9 @@ rpm:
 npmRebuild: false
 # Where the app looks for updates. Builds never publish themselves (--publish never): the release
 # workflow uploads them, with the latest*.yml files the updater reads.
+# This fork (multi-network web seeds) updates from its own releases, so the official app's updates
+# don't replace it.
 publish:
   provider: github
-  owner: anmolkapil
+  owner: stillsmokinbud-dotcom
   repo: plexo

@@ -14,6 +14,7 @@ import {
 } from '../transfer'
 import { createClient, isTorrentPrivate, loadClientNamer, storeNamed } from './engine'
 import { bitfieldOf, creditPiece, pickNetwork } from './peers'
+import { createWebSeed, isWebSeedKey, webSeedKey } from './webSeeds'
 
 /** Peers each network in use may have at once (webtorrent's maxConns is this times the networks). */
 const PEERS_PER_NETWORK = 30
@@ -86,6 +87,9 @@ export class TorrentTransfer implements Transfer {
   /** By twin key: when it may be dialled again. */
   private twinRetryAt = new Map<string, number>()
   private isPrivate: boolean | null = null
+  /** This run's web seeds, one per seed URL and network, by webSeedKey: set while one is being
+   * made, so it's made once. */
+  private webSeeds = new Map<string, Wire | null>()
 
   constructor(
     private readonly runtime: TorrentTransferTarget,
@@ -105,6 +109,7 @@ export class TorrentTransfer implements Transfer {
     for (const [wire, peer] of this.peers) {
       if (!usable.some((network) => network.id === peer.state.interfaceId)) wire.destroy()
     }
+    this.syncWebSeeds()
   }
 
   tick(now: number): void {
@@ -142,6 +147,7 @@ export class TorrentTransfer implements Transfer {
   }
 
   reset(): void {
+    this.webSeeds.clear()
     this.dialledOut.clear()
     this.twinRetryAt.clear()
     this.chosen.clear()
@@ -208,6 +214,7 @@ export class TorrentTransfer implements Transfer {
       this.peers.clear()
       this.torrent = null
       this.engineTorrent = null
+      this.webSeeds.clear()
       this.ended = null
     }
   }
@@ -281,8 +288,49 @@ export class TorrentTransfer implements Transfer {
       this.torrent = torrent
       this.selectFiles(torrent)
       this.followEngine(torrent)
+      this.syncWebSeeds()
     })
     torrent.on('error', (error: unknown) => this.host.failDownload(message(error), false, error))
+  }
+
+  /**
+   * Gives every web seed the .torrent names (archive.org's, say) a connection on every network in
+   * use, so its files come down over all of them at once; a network that's switched off loses its
+   * copies with its peers (reconcile), and one that comes back gets them again here.
+   */
+  private syncWebSeeds(): void {
+    const torrent = this.torrent
+    if (!torrent || torrent.destroyed) return
+    const urls = (torrent.urlList ?? []).filter((url) => /^https?:\/\/.+/i.test(url))
+    for (const network of this.usable()) {
+      if (network.status !== 'on') continue
+      for (const url of urls) {
+        const key = webSeedKey(url, network.id)
+        if (this.webSeeds.has(key)) continue
+        this.webSeeds.set(key, null)
+        this.chosen.set(key, network.id)
+        void createWebSeed(url, network.id, torrent, () => this.host.networks.find(network.id))
+          .then((conn) => {
+            const stillWanted =
+              this.torrent === torrent &&
+              !torrent.destroyed &&
+              this.webSeeds.get(key) === null &&
+              this.usable().some((entry) => entry.id === network.id)
+            if (!stillWanted) {
+              conn.destroy()
+              if (this.webSeeds.get(key) === null) this.webSeeds.delete(key)
+              return
+            }
+            this.webSeeds.set(key, conn)
+            conn.once('close', () => {
+              if (this.webSeeds.get(key) === conn) this.webSeeds.delete(key)
+            })
+            torrent.addWebSeed(conn)
+          })
+          // Tried again on the next reconcile.
+          .catch(() => this.webSeeds.delete(key))
+      }
+    }
   }
 
   /** The networks peers may use now. One that can't reach the swarm stays, for its one dial. */
@@ -449,7 +497,8 @@ export class TorrentTransfer implements Transfer {
 
   private onWire(wire: Wire, address: string, key = address): void {
     // A twin is filed under its own key; every other peer under its address.
-    const networkId = this.chosen.get(twinNetwork(key) ? key : address)
+    // A web seed too: it has no address, only its key.
+    const networkId = this.chosen.get(twinNetwork(key) || isWebSeedKey(key) ? key : address)
     const network = this.runtime.state.networks.find((entry) => entry.id === networkId)
     if (!network) {
       wire.destroy()

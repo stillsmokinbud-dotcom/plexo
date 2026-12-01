@@ -1,7 +1,7 @@
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { basename, isAbsolute } from 'node:path'
-import { URL } from 'node:url'
+import { fileURLToPath, URL } from 'node:url'
 import type { BrowserContext, ProbeResult } from '../../shared/types'
 import { testKnobs } from '../testKnobs'
 import { requestHeaders } from './browserContext'
@@ -179,7 +179,9 @@ function isNzbLink(headers: Headers, url: URL, fileName: string): boolean {
  * .torrent, or the path of a .torrent on this computer (opened or dropped on the window) — or an
  * NZB, by link or path, the same way. `browser`: what the browser it came from sends with it (see
  * BrowserContext). */
-export async function probeUrl(rawUrl: string, browser?: BrowserContext): Promise<ProbeResult> {
+export async function probeUrl(link: string, browser?: BrowserContext): Promise<ProbeResult> {
+  // A file:// link to a .torrent or .nzb here (what other download managers copy) is its path.
+  const rawUrl = /^file:\/\//i.test(link) ? fileURLToPath(link) : link
   if (/^magnet:/i.test(rawUrl)) return describeTorrent(await fetchMagnetMetadata(rawUrl), rawUrl)
   if (isAbsolute(rawUrl) && /\.torrent$/i.test(rawUrl)) {
     return describeTorrent(await readTorrentFile(rawUrl), rawUrl)

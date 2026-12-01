@@ -189,9 +189,22 @@ export function formatWhen(time: number, now: number): string {
 export function acceptedLink(text: string): string | null {
   const link = text.trim()
   if (/^(https?:\/\/|magnet:\?)/i.test(link)) return link
-  const file = link.startsWith('"') && link.endsWith('"') ? link.slice(1, -1) : link
+  const unquoted = link.startsWith('"') && link.endsWith('"') ? link.slice(1, -1) : link
+  const file = fileUrlPath(unquoted) ?? unquoted
   if (/^(\/(?![\\/])|[a-z]:[\\/]).*\.(torrent|nzb)$/i.test(file)) return file
   return null
+}
+
+/** A file:// link's path on this computer (what other download managers copy for a local
+ * .torrent): file:///C:/x.torrent is C:\x.torrent, file:///home/x.torrent is /home/x.torrent. */
+export function fileUrlPath(link: string): string | null {
+  if (!/^file:\/\//i.test(link)) return null
+  try {
+    const path = decodeURIComponent(new URL(link).pathname)
+    return /^\/[a-z]:\//i.test(path) ? path.slice(1).replace(/\//g, '\\') : path
+  } catch {
+    return null
+  }
 }
 
 /** Where a link's download comes from, in a word: its host. */

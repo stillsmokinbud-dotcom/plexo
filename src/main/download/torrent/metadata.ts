@@ -7,9 +7,10 @@ import { testKnobs } from '../../testKnobs'
 import { createClient } from './engine'
 import { safeTorrentPaths } from './paths'
 
-/** A .torrent file is metadata only; a link answering with more than this isn't one. */
-const MAX_TORRENT_FILE_BYTES = 10 * 1024 * 1024
-const TOO_LARGE = 'Plexo supports .torrent files up to 10 MB.'
+/** A .torrent file is metadata only; a link answering with more than this isn't one. Big
+ * collections (thousands of files, like Internet Archive ones) run well past 10 MB. */
+const MAX_TORRENT_FILE_BYTES = 100 * 1024 * 1024
+const TOO_LARGE = 'Plexo supports .torrent files up to 100 MB.'
 const V2_ONLY = 'This torrent uses BitTorrent v2 only, which Plexo doesn’t support yet'
 const NO_PEERS = 'No peers responded to this magnet link. Try again later or open a .torrent file.'
 const NO_ONE_FOUND =

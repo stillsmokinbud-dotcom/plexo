@@ -1,0 +1,38 @@
+name: Windows build
+
+# Builds the Windows installer on every push (or by hand from the Actions tab) and attaches
+# it to the run as "Plexo-Windows". Unsigned: Windows SmartScreen asks before the first install.
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build app
+        run: npm run build:app
+
+      - name: Package
+        shell: bash
+        run: npx electron-builder --win --publish never
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Plexo-Windows
+          path: dist/*.exe
+          if-no-files-found: error
