@@ -3,7 +3,7 @@ import { basename, dirname } from 'node:path'
 import type WebTorrent from 'webtorrent'
 import type { Store, Torrent, Wire } from 'webtorrent'
 import { normalizeTrackerUrl } from '../../../shared/torrentTrackers'
-import type { TorrentDownloadNetwork, TorrentPeerState } from '../../../shared/types'
+import { WEB_SEED_CONNECTIONS_PER_NETWORK, type TorrentDownloadNetwork, type TorrentPeerState } from '../../../shared/types'
 import { connectRoute } from '../../network/deviceBinding'
 import { routesFor, type NetworkRoute } from '../../network/routes'
 import {
@@ -16,8 +16,14 @@ import { createClient, isTorrentPrivate, loadClientNamer, storeNamed } from './e
 import { bitfieldOf, creditPiece, pickNetwork } from './peers'
 import { createWebSeed, isWebSeedKey, webSeedKey } from './webSeeds'
 
+const WEB_SEED_CONNECTIONS_PER_NETWORK_DEFAULT = WEB_SEED_CONNECTIONS_PER_NETWORK.default
+
 /** Peers each network in use may have at once (webtorrent's maxConns is this times the networks). */
 const PEERS_PER_NETWORK = 30
+/** After a web seed connection fails, wait this long before retrying that slot. Doubles each
+ * consecutive failure, up to WEB_SEED_RETRY_MAX_MS. */
+const WEB_SEED_RETRY_BASE_MS = 5_000
+const WEB_SEED_RETRY_MAX_MS = 120_000
 // A network that has dialled this many peers with none answering, for this long, while another
 // network has peers, can't reach the swarm. It keeps one dial going, to see when it can again.
 const UNREACHABLE_AFTER_ATTEMPTS = 5
@@ -87,9 +93,13 @@ export class TorrentTransfer implements Transfer {
   /** By twin key: when it may be dialled again. */
   private twinRetryAt = new Map<string, number>()
   private isPrivate: boolean | null = null
-  /** This run's web seeds, one per seed URL and network, by webSeedKey: set while one is being
-   * made, so it's made once. */
+  /** This run's web seeds, by webSeedKey (url+network+slot): set while one is being made, so it's
+   * made once per slot. */
   private webSeeds = new Map<string, Wire | null>()
+  /** Consecutive failure count per webSeedKey slot, for exponential backoff. */
+  private webSeedFailures = new Map<string, number>()
+  /** Earliest time (ms) a failed slot may be retried, by webSeedKey. */
+  private webSeedRetryAt = new Map<string, number>()
 
   constructor(
     private readonly runtime: TorrentTransferTarget,
@@ -148,6 +158,8 @@ export class TorrentTransfer implements Transfer {
 
   reset(): void {
     this.webSeeds.clear()
+    this.webSeedFailures.clear()
+    this.webSeedRetryAt.clear()
     this.dialledOut.clear()
     this.twinRetryAt.clear()
     this.chosen.clear()
@@ -215,6 +227,8 @@ export class TorrentTransfer implements Transfer {
       this.torrent = null
       this.engineTorrent = null
       this.webSeeds.clear()
+      this.webSeedFailures.clear()
+      this.webSeedRetryAt.clear()
       this.ended = null
     }
   }
@@ -294,41 +308,76 @@ export class TorrentTransfer implements Transfer {
   }
 
   /**
-   * Gives every web seed the .torrent names (archive.org's, say) a connection on every network in
-   * use, so its files come down over all of them at once; a network that's switched off loses its
-   * copies with its peers (reconcile), and one that comes back gets them again here.
+   * Gives every web seed the .torrent names (archive.org's, say) N connections on every network in
+   * use (N = webSeedConnectionsPerNetwork, default 4), so archive.org's per-connection throttling
+   * is overcome. A network that's switched off loses its copies with its peers (reconcile), and one
+   * that comes back gets them again here. Failed slots are retried with exponential backoff.
    */
   private syncWebSeeds(): void {
     const torrent = this.torrent
     if (!torrent || torrent.destroyed) return
     const urls = (torrent.urlList ?? []).filter((url) => /^https?:\/\/.+/i.test(url))
+    const slots = Math.max(
+      1,
+      this.host.webSeedConnectionsPerNetwork?.() ?? WEB_SEED_CONNECTIONS_PER_NETWORK_DEFAULT
+    )
+    const now = Date.now()
     for (const network of this.usable()) {
       if (network.status !== 'on') continue
       for (const url of urls) {
-        const key = webSeedKey(url, network.id)
-        if (this.webSeeds.has(key)) continue
-        this.webSeeds.set(key, null)
-        this.chosen.set(key, network.id)
-        void createWebSeed(url, network.id, torrent, () => this.host.networks.find(network.id))
-          .then((conn) => {
-            const stillWanted =
-              this.torrent === torrent &&
-              !torrent.destroyed &&
-              this.webSeeds.get(key) === null &&
-              this.usable().some((entry) => entry.id === network.id)
-            if (!stillWanted) {
-              conn.destroy()
-              if (this.webSeeds.get(key) === null) this.webSeeds.delete(key)
-              return
-            }
-            this.webSeeds.set(key, conn)
-            conn.once('close', () => {
-              if (this.webSeeds.get(key) === conn) this.webSeeds.delete(key)
+        for (let slot = 0; slot < slots; slot++) {
+          const key = webSeedKey(url, network.id, slot)
+          if (this.webSeeds.has(key)) continue
+          // Skip if still in backoff from a previous failure.
+          const retryAt = this.webSeedRetryAt.get(key) ?? 0
+          if (retryAt > now) continue
+          this.webSeeds.set(key, null)
+          this.chosen.set(key, network.id)
+          void createWebSeed(url, network.id, torrent, () => this.host.networks.find(network.id), slot)
+            .then((conn) => {
+              const stillWanted =
+                this.torrent === torrent &&
+                !torrent.destroyed &&
+                this.webSeeds.get(key) === null &&
+                this.usable().some((entry) => entry.id === network.id)
+              if (!stillWanted) {
+                conn.destroy()
+                if (this.webSeeds.get(key) === null) this.webSeeds.delete(key)
+                return
+              }
+              // Connected — reset failure count.
+              this.webSeedFailures.delete(key)
+              this.webSeedRetryAt.delete(key)
+              this.webSeeds.set(key, conn)
+              conn.once('close', () => {
+                if (this.webSeeds.get(key) === conn) {
+                  this.webSeeds.delete(key)
+                  // Schedule a retry with backoff so syncWebSeeds picks it up.
+                  const failures = (this.webSeedFailures.get(key) ?? 0) + 1
+                  this.webSeedFailures.set(key, failures)
+                  const delay = Math.min(
+                    WEB_SEED_RETRY_BASE_MS * 2 ** (failures - 1),
+                    WEB_SEED_RETRY_MAX_MS
+                  )
+                  this.webSeedRetryAt.set(key, Date.now() + delay)
+                  setTimeout(() => this.host.reconcile(), delay)
+                }
+              })
+              torrent.addWebSeed(conn)
             })
-            torrent.addWebSeed(conn)
-          })
-          // Tried again on the next reconcile.
-          .catch(() => this.webSeeds.delete(key))
+            .catch(() => {
+              // Creation failed — apply backoff and let the next reconcile retry.
+              this.webSeeds.delete(key)
+              const failures = (this.webSeedFailures.get(key) ?? 0) + 1
+              this.webSeedFailures.set(key, failures)
+              const delay = Math.min(
+                WEB_SEED_RETRY_BASE_MS * 2 ** (failures - 1),
+                WEB_SEED_RETRY_MAX_MS
+              )
+              this.webSeedRetryAt.set(key, Date.now() + delay)
+              setTimeout(() => this.host.reconcile(), delay)
+            })
+        }
       }
     }
   }

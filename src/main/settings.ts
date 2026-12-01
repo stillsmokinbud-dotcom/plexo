@@ -3,6 +3,7 @@ import { isAbsolute, join } from 'node:path'
 import { app, nativeTheme, safeStorage } from 'electron'
 import {
   DOWNLOADS_AT_ONCE,
+  WEB_SEED_CONNECTIONS_PER_NETWORK,
   type AppSettings,
   type NetworkPreference,
   type NetworkPreferences,
@@ -266,6 +267,16 @@ function sanitizeSettings(parsed: unknown): AppSettings {
     settings.speedUnit = parsed.speedUnit
   }
   if (parsed.browserExtensionUsed === true) settings.browserExtensionUsed = true
+  const webSeedConns = parsed.webSeedConnectionsPerNetwork
+  if (
+    Number.isInteger(webSeedConns) &&
+    (webSeedConns as number) >= WEB_SEED_CONNECTIONS_PER_NETWORK.min
+  ) {
+    settings.webSeedConnectionsPerNetwork = Math.min(
+      webSeedConns as number,
+      WEB_SEED_CONNECTIONS_PER_NETWORK.max
+    )
+  }
   return settings
 }
 

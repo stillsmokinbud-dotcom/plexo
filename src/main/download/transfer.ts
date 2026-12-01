@@ -113,6 +113,8 @@ export interface TransferHost {
    * a fresh one to the same file and switches to it. Whether it did; undefined when there's no
    * other link to ask. */
   refreshLink?(): Promise<boolean> | undefined
+  /** How many simultaneous web seed connections to open per network per URL. */
+  webSeedConnectionsPerNetwork?(): number
 }
 
 // Raw per-event deltas are too noisy to display (socket buffers flush in

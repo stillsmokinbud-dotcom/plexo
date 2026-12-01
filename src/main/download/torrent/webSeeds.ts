@@ -13,9 +13,10 @@ import { fetchRange } from '../chunkDownloader'
 const REQUEST_TIMEOUT_MS = 60_000
 const KEY_MARK = '#plexo-webseed:'
 
-/** A web seed's key in the swarm: its URL and the network it is fetched over. */
-export const webSeedKey = (url: string, networkId: string): string =>
-  `${url}${KEY_MARK}${networkId}`
+/** A web seed's key in the swarm: its URL, the network it is fetched over, and a slot index so
+ * multiple connections to the same server on the same network each get their own identity. */
+export const webSeedKey = (url: string, networkId: string, slot = 0): string =>
+  `${url}${KEY_MARK}${networkId}:${slot}`
 
 export const isWebSeedKey = (key: string): boolean => key.includes(KEY_MARK)
 
@@ -89,10 +90,11 @@ export async function createWebSeed(
   url: string,
   networkId: string,
   torrent: Torrent,
-  network: () => NetworkInterfaceInfo | undefined
+  network: () => NetworkInterfaceInfo | undefined,
+  slot = 0
 ): Promise<WebConnLike> {
   const WebConn = await loadWebConn()
-  const key = webSeedKey(url, networkId)
+  const key = webSeedKey(url, networkId, slot)
 
   class RoutedWebConn extends WebConn {
     private readonly connection = new StreamConnection(network, { timeoutMs: REQUEST_TIMEOUT_MS })

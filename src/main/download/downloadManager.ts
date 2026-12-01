@@ -11,6 +11,7 @@ import { IpcChannels } from '../../shared/ipc-channels'
 import { taskbarProgress, type TaskbarDownload } from '../../shared/taskbarProgress'
 import {
   DOWNLOADS_AT_ONCE,
+  WEB_SEED_CONNECTIONS_PER_NETWORK,
   SPEED_HISTORY_SECONDS,
   type AppSettings,
   type BrowserContext,
@@ -457,6 +458,7 @@ export class DownloadManager {
   private awakeBlocker: number | null = null
   /** How many downloads may run at once; the rest wait, queued (see pump). */
   private downloadsAtOnce = DOWNLOADS_AT_ONCE.default
+  private _webSeedConnectionsPerNetwork = WEB_SEED_CONNECTIONS_PER_NETWORK.default
   /** The Usenet switch, as last saved: while it's off, queued NZBs wait rather than start. */
   private usenetOn = true
   /** Speed and data limits, for every download together. */
@@ -513,6 +515,8 @@ export class DownloadManager {
       }
     }
     this.downloadsAtOnce = settings.downloadsAtOnce ?? DOWNLOADS_AT_ONCE.default
+    this._webSeedConnectionsPerNetwork =
+      settings.webSeedConnectionsPerNetwork ?? WEB_SEED_CONNECTIONS_PER_NETWORK.default
     this.limits.configure(settings)
     await this.refreshSchedule()
     this.limitsChanged()
@@ -758,7 +762,8 @@ export class DownloadManager {
       failDownload: (message, discard, cause) =>
         this.failDownload(runtime, message, discard, cause),
       failNetwork: (network, cause) => this.failNetwork(runtime, network, cause),
-      scheduleUpdate: () => this.scheduleUpdate(runtime)
+      scheduleUpdate: () => this.scheduleUpdate(runtime),
+      webSeedConnectionsPerNetwork: () => this._webSeedConnectionsPerNetwork
     }
     const runtime: TorrentDownloadRuntime = Object.assign(target, this.runtimeFields(), {
       kind: 'torrent' as const,

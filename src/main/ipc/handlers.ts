@@ -15,6 +15,7 @@ import type { IpcContract } from '../../shared/ipc-contract'
 import {
   DEFAULT_SLOW_MODE_SPEED,
   DOWNLOADS_AT_ONCE,
+  WEB_SEED_CONNECTIONS_PER_NETWORK,
   type InitialState,
   type ThemeSource
 } from '../../shared/types'
@@ -195,6 +196,8 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
         slowMode: settings.slowMode ?? false,
         slowModeSpeed: settings.slowModeSpeed ?? DEFAULT_SLOW_MODE_SPEED,
         speedUnit: settings.speedUnit ?? 'bytes',
+        webSeedConnectionsPerNetwork:
+          settings.webSeedConnectionsPerNetwork ?? WEB_SEED_CONNECTIONS_PER_NETWORK.default,
         destinationDir: destinationExists ? effectiveDir : undefined,
         defaultDestinationDir: settings.defaultDestinationDir,
         ...(!canSealPasswords() && { noKeychain: true })
@@ -211,7 +214,8 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
         downloadsAtOnce: DOWNLOADS_AT_ONCE.default,
         slowMode: false,
         slowModeSpeed: DEFAULT_SLOW_MODE_SPEED,
-        speedUnit: 'bytes'
+        speedUnit: 'bytes',
+        webSeedConnectionsPerNetwork: WEB_SEED_CONNECTIONS_PER_NETWORK.default
       } satisfies InitialState
     }
   })

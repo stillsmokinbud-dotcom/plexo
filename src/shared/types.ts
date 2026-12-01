@@ -592,12 +592,16 @@ export interface AppSettings {
   /** How speeds are shown everywhere; sizes stay in bytes either way. */
   speedUnit?: SpeedUnit
   browserExtensionUsed?: boolean
+  /** How many simultaneous connections to open to each web seed (archive.org server) per network.
+   * More connections overcome per-connection throttling. Default: 4. */
+  webSeedConnectionsPerNetwork?: number
 }
 
 /** bytes: MB/s. bits: Mbps, as internet plans and speed tests count them. */
 export type SpeedUnit = 'bytes' | 'bits'
 
 export const DOWNLOADS_AT_ONCE = { default: 2, min: 1, max: 4 }
+export const WEB_SEED_CONNECTIONS_PER_NETWORK = { default: 4, min: 1, max: 16 }
 /** Seconds of speed history a download keeps (a sample a second), and so the span the throughput
  * chart always shows. */
 export const SPEED_HISTORY_SECONDS = 60
@@ -618,6 +622,7 @@ export interface InitialState {
   slowMode: boolean
   slowModeSpeed: number
   speedUnit: SpeedUnit
+  webSeedConnectionsPerNetwork: number
   /** The last folder picked, if it still exists — otherwise the renderer uses downloadsDir. */
   destinationDir?: string
   defaultDestinationDir?: string
