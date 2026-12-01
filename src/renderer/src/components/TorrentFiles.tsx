@@ -8,7 +8,8 @@ import {
   folderState,
   visibleRows,
   type DirNode,
-  type FileNode
+  type FileNode,
+  type TreeNode
 } from '../utils/torrentTree'
 import { Checkbox } from './ui/checkbox'
 
@@ -34,6 +35,22 @@ function verifiedBytes(files: TorrentFileEntry[], pieces: TorrentPieceState[]): 
   })
 }
 
+/** Past this many files, a torrent's folders start shut, all but its top one: drawing tens of
+ * thousands of rows at once (big Internet Archive collections) froze the window. */
+const OPEN_ALL_UP_TO = 500
+/** At most this many rows are drawn; shutting folders brings the rest into reach. */
+const MAX_ROWS = 1000
+
+/** Every folder below the top level: what a big torrent starts with shut. */
+function deepFolders(nodes: TreeNode[], into = new Set<string>()): Set<string> {
+  for (const node of nodes) {
+    if (node.kind !== 'dir') continue
+    if (node.depth >= 1) into.add(node.path)
+    deepFolders(node.children, into)
+  }
+  return into
+}
+
 /** A torrent's files, each ticked to be downloaded. Shown as the torrent's folder tree, so a whole
  * folder can be ticked at once, with All and None for the lot. Given `done` (each file's bytes in),
  * each file shows how far it is, and one all in stays ticked: it's downloaded. */
@@ -50,8 +67,10 @@ export function TorrentFileList({
 }): React.JSX.Element {
   // Folders left rather than folders open: a torrent starts with all of them open, as the flat
   // list had them, and a collapse is remembered.
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set())
   const tree = useMemo(() => buildTree(files), [files])
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() =>
+    files.length > OPEN_ALL_UP_TO ? deepFolders(tree) : new Set()
+  )
   const skippedSet = useMemo(() => new Set(skipped), [skipped])
 
   const isFinished = (index: number): boolean =>
@@ -76,7 +95,8 @@ export function TorrentFileList({
   const selectNone = (): void =>
     onChange(files.flatMap((_, index) => (isFinished(index) ? [] : [index])))
 
-  const rows = useMemo(() => visibleRows(tree, collapsed), [tree, collapsed])
+  const allRows = useMemo(() => visibleRows(tree, collapsed), [tree, collapsed])
+  const rows = allRows.length > MAX_ROWS ? allRows.slice(0, MAX_ROWS) : allRows
   const chosenCount = files.reduce((sum, _, index) => sum + (isChosen(index) ? 1 : 0), 0)
   // Something left that None could still turn off.
   const noneAvailable = files.some((_, index) => isChosen(index) && !isFinished(index))
@@ -129,6 +149,11 @@ export function TorrentFileList({
             onChoose={(checked) => choose([node.index], checked)}
           />
         )
+      )}
+      {allRows.length > rows.length && (
+        <div className="px-1 py-1 font-mono text-[10.5px] text-muted-foreground">
+          {allRows.length - rows.length} more rows. Close a folder to see the rest.
+        </div>
       )}
     </div>
   )
