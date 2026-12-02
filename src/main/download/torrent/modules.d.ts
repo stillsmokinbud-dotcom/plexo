@@ -14,6 +14,8 @@ declare module 'webtorrent' {
     webSeeds?: boolean
     tracker?: boolean | object
     maxConns?: number
+    /** Requests a web seed may have outstanding at once (webtorrent's default is 4). */
+    maxWebConns?: number
     /** Bytes per second this client uploads at most. */
     uploadLimit?: number
     /** Added by Plexo's patch (patches/webtorrent+3.0.21.patch): opens every outgoing TCP peer

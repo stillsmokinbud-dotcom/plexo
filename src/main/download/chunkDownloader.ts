@@ -460,7 +460,10 @@ export function fetchRange(
   start: number,
   end: number,
   connection: StreamConnection,
-  browser?: BrowserContext
+  browser?: BrowserContext,
+  /** Told of every body byte received; answers how many ms to stop reading for (see Limits).
+   * Without it the bytes are neither counted against a data limit nor held to a speed one. */
+  throttle?: (bytes: number) => number
 ): Promise<{ body: Buffer; version: FileVersion }> {
   return new Promise((resolve, reject) => {
     const attempt = (target: URL, redirectsLeft: number): void => {
@@ -475,14 +478,30 @@ export function fetchRange(
             return
           }
           const served = parseContentRange(res.headers['content-range'])
-          if (status !== 206 || served?.start !== start) {
+          if (status !== 206) {
             res.resume()
-            reject(new Error(`Unexpected response to a sample request (status ${status})`))
+            // As HttpStatusError, so a caller can tell a server that is briefly busy or limiting
+            // requests (503, 429) from one that will never serve this range (404, 403).
+            reject(new HttpStatusError(status, retryAfterMs(header(res, 'retry-after'))))
+            return
+          }
+          if (served?.start !== start) {
+            res.resume()
+            reject(new Error(`Server returned the wrong range: asked for byte ${start}`))
             return
           }
           const chunks: Buffer[] = []
           res.setTimeout(STALL_TIMEOUT_MS, () => req.destroy(new Error('Sample request stalled')))
-          res.on('data', (chunk: Buffer) => chunks.push(chunk))
+          res.on('data', (chunk: Buffer) => {
+            chunks.push(chunk)
+            // Reading stops for as long as the limits say; TCP's window fills and the server
+            // waits, which is what holds the rate down.
+            const wait = throttle?.(chunk.length) ?? 0
+            if (wait > 0) {
+              res.pause()
+              setTimeout(() => res.resume(), wait)
+            }
+          })
           res.on('error', reject)
           res.on('end', () =>
             resolve({ body: Buffer.concat(chunks), version: versionOf(res, served) })

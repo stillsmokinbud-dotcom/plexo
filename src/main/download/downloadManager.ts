@@ -70,6 +70,7 @@ import { browserContextFrom } from './browserContext'
 import { describeTorrent, probedTorrentFile } from './torrent/metadata'
 import { TorrentDestination } from './torrent/torrentDestination'
 import { TorrentTransfer } from './torrent/torrentTransfer'
+import { flushWebSeedLog } from './torrent/webSeedLog'
 import { TelegramTransfer } from './telegramTransfer'
 import { NzbDestination } from './nzb/nzbDestination'
 import {
@@ -239,6 +240,15 @@ const TICK_MS = 500
 // Syncing a growing file can briefly monopolize a slow destination drive. Keep recovery
 // checkpoints independent of UI updates; pause and publication still force an immediate sync.
 const CHECKPOINT_INTERVAL_MS = 15_000
+// A checkpoint walks every block or piece and serializes the lot on the main thread, so its cost
+// grows with the download while the stall it causes stays in the way of every socket. Past this
+// many units it is taken less often: the bytes are already on disk either way, and all a later
+// checkpoint costs is re-checking a little more of the file after a crash.
+const LARGE_DOWNLOAD_UNITS = 20_000
+const LARGE_CHECKPOINT_INTERVAL_MS = 60_000
+
+const checkpointIntervalFor = (units: number): number =>
+  units > LARGE_DOWNLOAD_UNITS ? LARGE_CHECKPOINT_INTERVAL_MS : CHECKPOINT_INTERVAL_MS
 
 // The peak is the best speed held this many seconds: longer than a start's burst (an ISP's burst
 // allowance, every connection ramping up at once), which isn't the line's speed.
@@ -2268,6 +2278,7 @@ export class DownloadManager {
       })
     )
     await this.limits.save()
+    await flushWebSeedLog()
     this.updateTaskbarProgress()
   }
 
@@ -2713,13 +2724,16 @@ export class DownloadManager {
   private schedulePersistence(runtime: DownloadRuntime): void {
     if (this.suspending || runtime.removed || runtime.persistenceTimer || runtime.checkpointQueued)
       return
-    runtime.persistenceTimer = setTimeout(() => {
-      runtime.persistenceTimer = undefined
-      // One running and one waiting at most, however slow the disk: the waiting one takes the
-      // state when its turn comes, so nothing scheduled meanwhile is lost.
-      runtime.checkpointQueued = true
-      void this.persistNow(runtime, false, true)
-    }, CHECKPOINT_INTERVAL_MS)
+    runtime.persistenceTimer = setTimeout(
+      () => {
+        runtime.persistenceTimer = undefined
+        // One running and one waiting at most, however slow the disk: the waiting one takes the
+        // state when its turn comes, so nothing scheduled meanwhile is lost.
+        runtime.checkpointQueued = true
+        void this.persistNow(runtime, false, true)
+      },
+      checkpointIntervalFor(unitsOf(runtime).length)
+    )
   }
 
   private persistNow(

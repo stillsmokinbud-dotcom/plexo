@@ -19,12 +19,23 @@ export interface SavedBlocks {
 
 export function saveBlocks(blocks: readonly DownloadUnitState[]): SavedBlocks {
   const progress: Record<string, number[]> = {}
+  let complete = true
+  // One pass, and nothing allocated per block. A checkpoint runs on the main thread, where
+  // nothing else reads a socket while it does: a torrent of a hundred thousand pieces used to
+  // allocate an entries array per piece here (and walk them all again for `complete`), and the
+  // garbage that made is what stalled the download every time it saved.
   for (const block of blocks) {
-    for (const [networkId, bytes] of Object.entries(block.bytesByInterface)) {
+    if (complete && block.status !== 'completed') complete = false
+    const byInterface = block.bytesByInterface
+    for (const networkId in byInterface) {
+      const bytes = byInterface[networkId]
+      // A zero contributes nothing on the way back in (see restoreBlocks), so it is left out
+      // rather than written as a column of zeros the length of the torrent.
+      if (!(bytes > 0)) continue
       ;(progress[networkId] ??= new Array<number>(blocks.length).fill(0))[block.index] = bytes
     }
   }
-  return { progress, complete: blocks.every((block) => block.status === 'completed') }
+  return { progress, complete }
 }
 
 const isCount = (value: unknown): value is number =>

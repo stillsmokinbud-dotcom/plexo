@@ -91,12 +91,17 @@ export async function storeNamed(
  * - No port mapping (UPnP, NAT-PMP) and no local peer discovery: nothing beyond the peers.
  */
 export async function createClient(
-  options: Pick<ClientOptions, 'connect' | 'maxConns'> = {}
+  options: Pick<ClientOptions, 'connect' | 'maxConns' | 'maxWebConns'> = {}
 ): Promise<WebTorrent> {
   const Client = await loadWebTorrent()
   return new Client({
     utp: false,
     webSeeds: false,
+    // webtorrent lets a web seed have at most this many requests outstanding, and asks for that
+    // many only as the seed proves it can keep up (one, until it has a second's worth of pieces
+    // in flight). Its own default of 4 caps a seed that turns out to be fast; Plexo's seeds are
+    // one per network per slot, so a fast one should be allowed to run.
+    maxWebConns: 8,
     tracker: { wrtc: false },
     natUpnp: false,
     natPmp: false,

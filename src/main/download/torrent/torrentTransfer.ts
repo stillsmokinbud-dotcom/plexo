@@ -3,7 +3,11 @@ import { basename, dirname } from 'node:path'
 import type WebTorrent from 'webtorrent'
 import type { Store, Torrent, Wire } from 'webtorrent'
 import { normalizeTrackerUrl } from '../../../shared/torrentTrackers'
-import { WEB_SEED_CONNECTIONS_PER_NETWORK, type TorrentDownloadNetwork, type TorrentPeerState } from '../../../shared/types'
+import {
+  WEB_SEED_CONNECTIONS_PER_NETWORK,
+  type TorrentDownloadNetwork,
+  type TorrentPeerState
+} from '../../../shared/types'
 import { connectRoute } from '../../network/deviceBinding'
 import { routesFor, type NetworkRoute } from '../../network/routes'
 import {
@@ -14,7 +18,8 @@ import {
 } from '../transfer'
 import { createClient, isTorrentPrivate, loadClientNamer, storeNamed } from './engine'
 import { bitfieldOf, creditPiece, pickNetwork } from './peers'
-import { createWebSeed, isWebSeedKey, TRANSIENT_ERROR_PROP, webSeedKey } from './webSeeds'
+import { createWebSeed, isWebSeedKey, webSeedKey } from './webSeeds'
+import { logWebSeed } from './webSeedLog'
 
 const WEB_SEED_CONNECTIONS_PER_NETWORK_DEFAULT = WEB_SEED_CONNECTIONS_PER_NETWORK.default
 
@@ -24,9 +29,20 @@ const PEERS_PER_NETWORK = 30
  * consecutive failure, up to WEB_SEED_RETRY_MAX_MS. */
 const WEB_SEED_RETRY_BASE_MS = 5_000
 const WEB_SEED_RETRY_MAX_MS = 120_000
-/** After a transient server error (503, 429 etc.) back off much longer before retrying, so a
- * carrier IP that archive.org is rate-limiting doesn't hammer the server pointlessly. */
-const WEB_SEED_TRANSIENT_RETRY_MS = 10 * 60 * 1000 // 10 minutes
+/** A seed that answered 429 or 503 is being asked by one connection too many, not broken: the
+ * slot waits this long rather than the few seconds a dropped connection waits, so the seed is
+ * left with fewer connections instead of the same number reopening at once. Kept well under the
+ * dropped-connection ceiling — the slot has to come back for the network to carry its share. */
+const WEB_SEED_BUSY_RETRY_MS = 45_000
+/** A Retry-After longer than this is treated as the server being unhelpful rather than precise. */
+const WEB_SEED_BUSY_RETRY_MAX_MS = 5 * 60_000
+
+/** Spreads retries either side of `delay` so slots that failed together don't all return at the
+ * same moment and trip the same limit again. */
+const jittered = (delay: number): number => Math.round(delay * (0.75 + Math.random() * 0.5))
+
+/** How often the run writes down where each network stands (see logHeartbeat). */
+const HEARTBEAT_MS = 30_000
 // A network that has dialled this many peers with none answering, for this long, while another
 // network has peers, can't reach the swarm. It keeps one dial going, to see when it can again.
 const UNREACHABLE_AFTER_ATTEMPTS = 5
@@ -103,6 +119,8 @@ export class TorrentTransfer implements Transfer {
   private webSeedFailures = new Map<string, number>()
   /** Earliest time (ms) a failed slot may be retried, by webSeedKey. */
   private webSeedRetryAt = new Map<string, number>()
+  /** When the run last wrote down where each network stands (see logHeartbeat). */
+  private loggedAt = 0
 
   constructor(
     private readonly runtime: TorrentTransferTarget,
@@ -148,7 +166,36 @@ export class TorrentTransfer implements Transfer {
         this.host.scheduleUpdate()
       }
     }
+    this.logHeartbeat(now)
     this.host.reconcile()
+  }
+
+  /** Every so often, a line per network saying what it has and what it is doing. A download that
+   * has gone quiet looks the same from the window whatever the reason; this says which networks
+   * have seeds open, how many are waiting out a backoff, and what is actually arriving. */
+  private logHeartbeat(now: number): void {
+    if (now - this.loggedAt < HEARTBEAT_MS) return
+    this.loggedAt = now
+    const open = new Map<string, number>()
+    const waiting = new Map<string, number>()
+    for (const [key, conn] of this.webSeeds) {
+      const id = this.chosen.get(key)
+      if (id && conn) open.set(id, (open.get(id) ?? 0) + 1)
+    }
+    for (const [key, at] of this.webSeedRetryAt) {
+      const id = this.chosen.get(key)
+      if (id && at > now) waiting.set(id, (waiting.get(id) ?? 0) + 1)
+    }
+    const peersOn = (id: string): number =>
+      [...this.peers.values()].filter((peer) => peer.state.interfaceId === id).length
+    for (const network of this.runtime.state.networks) {
+      const id = network.id
+      logWebSeed(
+        `${id} [${network.status}] seeds ${open.get(id) ?? 0} open, ${waiting.get(id) ?? 0} waiting · ` +
+          `${peersOn(id)} wires · ${Math.round(network.speedBytesPerSec / 1024)} KB/s · ` +
+          `${(network.bytesDownloaded / 1024 ** 3).toFixed(2)} GB`
+      )
+    }
   }
 
   running(): Iterable<Promise<void>> {
@@ -336,7 +383,14 @@ export class TorrentTransfer implements Transfer {
           if (retryAt > now) continue
           this.webSeeds.set(key, null)
           this.chosen.set(key, network.id)
-          void createWebSeed(url, network.id, torrent, () => this.host.networks.find(network.id), slot)
+          void createWebSeed(
+            url,
+            network.id,
+            torrent,
+            () => this.host.networks.find(network.id),
+            slot,
+            (bytes) => this.host.limits.take(network.id, bytes)
+          )
             .then((conn) => {
               const stillWanted =
                 this.torrent === torrent &&
@@ -358,15 +412,7 @@ export class TorrentTransfer implements Transfer {
                   // Schedule a retry with backoff so syncWebSeeds picks it up.
                   const failures = (this.webSeedFailures.get(key) ?? 0) + 1
                   this.webSeedFailures.set(key, failures)
-                  // Transient server errors (503, 429 etc.) get a much longer backoff so a
-                  // carrier IP being rate-limited doesn't hammer the server every 2 minutes.
-                  const wasTransient =
-                    (conn as unknown as Record<string, unknown>)[TRANSIENT_ERROR_PROP] === true
-                  const delay = wasTransient
-                    ? WEB_SEED_TRANSIENT_RETRY_MS
-                    : Math.min(WEB_SEED_RETRY_BASE_MS * 2 ** (failures - 1), WEB_SEED_RETRY_MAX_MS)
-                  this.webSeedRetryAt.set(key, Date.now() + delay)
-                  setTimeout(() => this.host.reconcile(), delay)
+                  this.retryWebSeed(key, this.webSeedDelay(conn, failures))
                 }
               })
               torrent.addWebSeed(conn)
@@ -376,16 +422,36 @@ export class TorrentTransfer implements Transfer {
               this.webSeeds.delete(key)
               const failures = (this.webSeedFailures.get(key) ?? 0) + 1
               this.webSeedFailures.set(key, failures)
-              const delay = Math.min(
-                WEB_SEED_RETRY_BASE_MS * 2 ** (failures - 1),
-                WEB_SEED_RETRY_MAX_MS
+              this.retryWebSeed(
+                key,
+                Math.min(WEB_SEED_RETRY_BASE_MS * 2 ** (failures - 1), WEB_SEED_RETRY_MAX_MS)
               )
-              this.webSeedRetryAt.set(key, Date.now() + delay)
-              setTimeout(() => this.host.reconcile(), delay)
             })
         }
       }
     }
+  }
+
+  /** How long a closed web seed slot waits before it is opened again. A seed that said it was
+   * busy or limiting requests is waited out for longer than one whose connection simply dropped,
+   * and for as long as it asked when it named a time. */
+  private webSeedDelay(conn: Wire, failures: number): number {
+    const seed = conn as Wire & { transientError?: boolean; retryAfterMs?: number | null }
+    if (!seed.transientError) {
+      return Math.min(WEB_SEED_RETRY_BASE_MS * 2 ** (failures - 1), WEB_SEED_RETRY_MAX_MS)
+    }
+    const asked = seed.retryAfterMs
+    if (asked !== null && asked !== undefined && asked > 0) {
+      return Math.min(asked, WEB_SEED_BUSY_RETRY_MAX_MS)
+    }
+    return WEB_SEED_BUSY_RETRY_MS
+  }
+
+  /** Holds a slot shut for `delay`, then has it reconsidered. */
+  private retryWebSeed(key: string, delay: number): void {
+    const wait = jittered(delay)
+    this.webSeedRetryAt.set(key, Date.now() + wait)
+    setTimeout(() => this.host.reconcile(), wait)
   }
 
   /** The networks peers may use now. One that can't reach the swarm stays, for its one dial. */
