@@ -97,11 +97,12 @@ export async function createClient(
   return new Client({
     utp: false,
     webSeeds: false,
-    // webtorrent lets a web seed have at most this many requests outstanding, and asks for that
-    // many only as the seed proves it can keep up (one, until it has a second's worth of pieces
-    // in flight). Its own default of 4 caps a seed that turns out to be fast; Plexo's seeds are
-    // one per network per slot, so a fast one should be allowed to run.
-    maxWebConns: 8,
+    // webtorrent lets a web seed have at most this many requests outstanding. Plexo already has
+    // a seed per slot per network — two dozen of them each side of a hundred megabits — and each
+    // outstanding request holds a whole piece in memory until it is verified. Raising this past
+    // webtorrent's default bought nothing and ran the process out of memory at speed, so the
+    // number of connections stays the lever and this stays where it was.
+    maxWebConns: 4,
     tracker: { wrtc: false },
     natUpnp: false,
     natPmp: false,

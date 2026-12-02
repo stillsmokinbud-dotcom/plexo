@@ -490,10 +490,22 @@ export function fetchRange(
             reject(new Error(`Server returned the wrong range: asked for byte ${start}`))
             return
           }
-          const chunks: Buffer[] = []
+          // The range's bytes land in one buffer of exactly the size asked for, filled as they
+          // arrive. Gathering the chunks and concatenating at the end would hold the whole range
+          // twice over for as long as the join takes, and a torrent's web seeds run dozens of
+          // these at once: at speed that doubling is what runs the process out of memory.
+          const expected = end - start + 1
+          const body = Buffer.allocUnsafe(expected)
+          let filled = 0
           res.setTimeout(STALL_TIMEOUT_MS, () => req.destroy(new Error('Sample request stalled')))
           res.on('data', (chunk: Buffer) => {
-            chunks.push(chunk)
+            if (filled + chunk.length > expected) {
+              req.destroy()
+              reject(new Error(`Server sent more than the ${expected} bytes asked for`))
+              return
+            }
+            chunk.copy(body, filled)
+            filled += chunk.length
             // Reading stops for as long as the limits say; TCP's window fills and the server
             // waits, which is what holds the rate down.
             const wait = throttle?.(chunk.length) ?? 0
@@ -503,9 +515,13 @@ export function fetchRange(
             }
           })
           res.on('error', reject)
-          res.on('end', () =>
-            resolve({ body: Buffer.concat(chunks), version: versionOf(res, served) })
-          )
+          res.on('end', () => {
+            if (filled !== expected) {
+              reject(new Error(`Server sent ${filled} bytes for a ${expected}-byte range`))
+              return
+            }
+            resolve({ body, version: versionOf(res, served) })
+          })
         })
         .catch(reject)
     }
