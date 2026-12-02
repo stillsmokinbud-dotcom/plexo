@@ -119,6 +119,10 @@ export class TorrentTransfer implements Transfer {
   private webSeedFailures = new Map<string, number>()
   /** Earliest time (ms) a failed slot may be retried, by webSeedKey. */
   private webSeedRetryAt = new Map<string, number>()
+  /** File URLs a web seed has answered 404 or 410 for. Shared by every slot on every network, so
+   * one answer is enough for all of them to stop asking — a .torrent can name files the server
+   * has since renamed, and those would otherwise be requested for the life of the download. */
+  private absentFromSeeds = new Set<string>()
   /** When the run last wrote down where each network stands (see logHeartbeat). */
   private loggedAt = 0
 
@@ -210,6 +214,7 @@ export class TorrentTransfer implements Transfer {
     this.webSeeds.clear()
     this.webSeedFailures.clear()
     this.webSeedRetryAt.clear()
+    this.absentFromSeeds.clear()
     this.dialledOut.clear()
     this.twinRetryAt.clear()
     this.chosen.clear()
@@ -279,6 +284,7 @@ export class TorrentTransfer implements Transfer {
       this.webSeeds.clear()
       this.webSeedFailures.clear()
       this.webSeedRetryAt.clear()
+      this.absentFromSeeds.clear()
       this.ended = null
     }
   }
@@ -389,7 +395,8 @@ export class TorrentTransfer implements Transfer {
             torrent,
             () => this.host.networks.find(network.id),
             slot,
-            (bytes) => this.host.limits.take(network.id, bytes)
+            (bytes) => this.host.limits.take(network.id, bytes),
+            this.absentFromSeeds
           )
             .then((conn) => {
               const stillWanted =

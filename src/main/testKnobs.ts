@@ -4,7 +4,9 @@ import type { NetworkInterfaceInfo } from '../shared/types'
 
 // Overrides for the end-to-end suite (e2e/), read from the environment. A packaged build ignores
 // all of them, so a shipped app can't be steered through its environment variables.
-const env: NodeJS.ProcessEnv = app.isPackaged ? {} : process.env
+// `app` is undefined when a main-process module is imported outside Electron, as the unit tests
+// in e2e/ do: there, as in a development run, the environment is read.
+const env: NodeJS.ProcessEnv = app?.isPackaged ? {} : process.env
 
 function positiveNumber(name: string, fallback: number): number {
   const value = Number(env[name])

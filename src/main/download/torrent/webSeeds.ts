@@ -14,7 +14,20 @@ import { logWebSeed } from './webSeedLog'
 const REQUEST_TIMEOUT_MS = 60_000
 /** Failures in a row after which the slot is closed and opened again on a new connection. */
 const FAILURES_BEFORE_RECYCLE = 4
+/** The server has answered, and the answer is that this file is not there. Asking again — on this
+ * connection or any other — gets the same answer, so the file is dropped for the run. A torrent
+ * can outlive the files it names: archive.org renames things, and a .torrent made before the
+ * rename asks for paths that no longer exist. */
+const ABSENT_STATUSES = [404, 410]
 const KEY_MARK = '#plexo-webseed:'
+
+/** A file this seed has already been told it does not have. Thrown without going near the
+ * network, so the wire's one request slot is free again at once for a piece it can actually get. */
+class AbsentFromSeedError extends Error {
+  constructor(readonly fileUrl: string) {
+    super('The web seed does not have this file')
+  }
+}
 
 /** A web seed's key in the swarm: its URL, the network it is fetched over, and a slot index so
  * multiple connections to the same server on the same network each get their own identity. */
@@ -51,6 +64,13 @@ interface WebConnLike extends Wire {
   transientError?: boolean
   /** How long the server asked to be left alone (Retry-After), when it said. */
   retryAfterMs?: number | null
+  /** Turns one block request into the HTTP range requests that make it up. */
+  httpRequest(
+    pieceIndex: number,
+    offset: number,
+    length: number,
+    callback: (error: Error | null, data?: Uint8Array) => void
+  ): void
 }
 
 type WebConnClass = new (url: string, torrent: Torrent) => WebConnLike
@@ -104,7 +124,10 @@ export async function createWebSeed(
   /** Counts the bytes against the network's limits and says how long to stop reading for. A web
    * seed is a download like any other: without this its bytes escape both the speed limit and
    * the data allowance. */
-  throttle?: (bytes: number) => number
+  throttle?: (bytes: number) => number,
+  /** File URLs the servers have said they don't have, shared by every slot on every network for
+   * this run: one 404 is enough for all of them to stop asking. */
+  absent?: Set<string>
 ): Promise<WebConnLike> {
   const WebConn = await loadWebConn()
   const key = webSeedKey(url, networkId, slot)
@@ -125,6 +148,41 @@ export async function createWebSeed(
       // webtorrent's handler for a block request calls httpRequest; it's replaced below.
     }
 
+    /** One file's share of a block. A file the server has already disowned is refused here,
+     * before the network, so a torrent that names files the server no longer has costs a
+     * rejected promise rather than a request and a wait. */
+    private async fetchPart(part: {
+      url: string | null
+      start: number
+      end: number
+    }): Promise<Buffer> {
+      // BEP 47 padding: zeros, never on the server.
+      if (part.url === null) return Buffer.alloc(part.end - part.start + 1)
+      if (absent?.has(part.url)) throw new AbsentFromSeedError(part.url)
+      try {
+        const { body } = await fetchRange(
+          part.url,
+          part.start,
+          part.end,
+          this.connection,
+          undefined,
+          throttle
+        )
+        return body
+      } catch (error) {
+        if (error instanceof HttpStatusError && ABSENT_STATUSES.includes(error.status)) {
+          if (absent && !absent.has(part.url)) {
+            absent.add(part.url)
+            logWebSeed(
+              `HTTP ${error.status}: the server does not have this file, and will not be asked ` +
+                `for it again — ${decodeURIComponent(part.url)}`
+            )
+          }
+        }
+        throw error
+      }
+    }
+
     httpRequest(
       pieceIndex: number,
       offset: number,
@@ -138,22 +196,7 @@ export async function createWebSeed(
       if (parts.length === 0) {
         return callback(new Error('Could not find the file for a web seed request'))
       }
-      Promise.all(
-        parts.map(async (part) =>
-          part.url === null
-            ? Buffer.alloc(part.end - part.start + 1)
-            : (
-                await fetchRange(
-                  part.url,
-                  part.start,
-                  part.end,
-                  this.connection,
-                  undefined,
-                  throttle
-                )
-              ).body
-        )
-      ).then(
+      Promise.all(parts.map((part) => this.fetchPart(part))).then(
         (chunks) => {
           this.failures = 0
           callback(null, Buffer.concat(chunks))
@@ -162,8 +205,17 @@ export async function createWebSeed(
         // a while (lt_donthave, then have again after ten seconds), so peers or other networks
         // take it meanwhile.
         (error: unknown) => {
-          this.failures += 1
+          // A file the server has already disowned is not this connection failing, and nothing
+          // about it will be different next time: the slot keeps its record and its place, and
+          // webtorrent is told at once so it can give the wire a piece it can actually get.
+          if (error instanceof AbsentFromSeedError) return callback(error)
+          // "Not here" is an answer, not a fault in this connection. fetchPart has written the
+          // file down; opening the slot again would only ask the same question.
+          if (error instanceof HttpStatusError && ABSENT_STATUSES.includes(error.status)) {
+            return callback(error)
+          }
           const status = error instanceof HttpStatusError ? error.status : null
+          this.failures += 1
           logWebSeed(
             `${networkId} slot ${slot} piece ${pieceIndex} failed (${this.failures} in a row): ` +
               `${status === null ? '' : `HTTP ${status} — `}${
