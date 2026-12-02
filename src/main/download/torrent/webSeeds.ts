@@ -138,6 +138,19 @@ export async function createWebSeed(
     override retryAfterMs: number | null = null
     /** Requests that have failed since the last one that worked. */
     private failures = 0
+    /** Pieces that need a file this seed hasn't got. webtorrent answers a failed request by
+     * having the seed disown the piece and offer it again ten seconds later; for these the offer
+     * never comes back (see `have`), so the piece picker stops handing them to this wire instead
+     * of handing them over and over. */
+    private readonly absentPieces = new Set<number>()
+
+    /** webtorrent re-offers a piece some time after a request for it failed. A piece whose file
+     * the server hasn't got is not re-offered: there is nothing to come back to, and offering it
+     * again only costs another pass of the picker. */
+    override have(index: number): void {
+      if (this.absentPieces.has(index)) return
+      super.have(index)
+    }
 
     constructor() {
       // The key, not the URL, names it: webtorrent derives the seed's peer id from this, and each
@@ -205,14 +218,15 @@ export async function createWebSeed(
         // a while (lt_donthave, then have again after ten seconds), so peers or other networks
         // take it meanwhile.
         (error: unknown) => {
-          // A file the server has already disowned is not this connection failing, and nothing
-          // about it will be different next time: the slot keeps its record and its place, and
-          // webtorrent is told at once so it can give the wire a piece it can actually get.
-          if (error instanceof AbsentFromSeedError) return callback(error)
-          // "Not here" is an answer, not a fault in this connection. fetchPart has written the
-          // file down; opening the slot again would only ask the same question.
-          if (error instanceof HttpStatusError && ABSENT_STATUSES.includes(error.status)) {
-            return callback(error)
+          // A file the server hasn't got is not this connection failing, and nothing about it
+          // will be different next time: the slot keeps its record and its place, and the piece
+          // is struck off this seed so the picker stops offering it.
+          const gone =
+            error instanceof AbsentFromSeedError ||
+            (error instanceof HttpStatusError && ABSENT_STATUSES.includes(error.status))
+          if (gone) {
+            this.absentPieces.add(pieceIndex)
+            return callback(error as Error)
           }
           const status = error instanceof HttpStatusError ? error.status : null
           this.failures += 1

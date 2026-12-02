@@ -97,6 +97,46 @@ test.describe('a web seed that is missing a file', () => {
     await close()
   })
 
+  test('a piece it cannot get is never offered again, so the picker stops handing it over', async () => {
+    const { base, close } = await server()
+    const seed = await createWebSeed(
+      base,
+      'lo',
+      torrent as never,
+      () => loopback,
+      0,
+      undefined,
+      new Set<string>()
+    )
+    ;(seed as unknown as { _torrent: unknown })._torrent = torrent
+
+    // Everything the seed says goes out as bytes on its own stream, so counting them says
+    // whether an offer was really made rather than merely attempted.
+    let sent = 0
+    seed.on('data', (chunk: Buffer) => {
+      sent += chunk.length
+    })
+    const saidSomething = async (fn: () => void): Promise<boolean> => {
+      const before = sent
+      fn()
+      await new Promise((done) => setImmediate(done))
+      return sent > before
+    }
+
+    // webtorrent re-offers a piece ten seconds after a request for it failed. Left alone, that
+    // offer comes back and the wire is handed the same dead piece for the life of the download:
+    // the loop that locked the window up.
+    expect(await ask(seed, 1)).toBeInstanceOf(Error)
+    expect(await saidSomething(() => seed.have(1))).toBe(false)
+
+    // A piece it can get is still offered normally.
+    expect(await ask(seed, 0)).toBeNull()
+    expect(await saidSomething(() => seed.have(0))).toBe(true)
+
+    seed.destroy()
+    await close()
+  })
+
   test('one slot’s 404 stops every other slot asking too', async () => {
     const { base, hits, close } = await server()
     const absent = new Set<string>()

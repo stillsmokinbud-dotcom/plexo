@@ -57,6 +57,8 @@ declare module 'webtorrent' {
   export interface Wire extends EventEmitter {
     destroy(): void
     unchoke(): void
+    /** Tells the other end this wire now has a piece (BEP 3 "have"). */
+    have(index: number): void
     /** The remote peer's id, hex: set once it has shaken hands. */
     peerId: string | null
   }

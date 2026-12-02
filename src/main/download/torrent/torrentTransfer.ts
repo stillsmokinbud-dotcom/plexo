@@ -43,6 +43,8 @@ const jittered = (delay: number): number => Math.round(delay * (0.75 + Math.rand
 
 /** How often the run writes down where each network stands (see logHeartbeat). */
 const HEARTBEAT_MS = 30_000
+/** The tick's own period, so lateness can be measured against it (see logHeartbeat). */
+const TICK_PERIOD_MS = 500
 // A network that has dialled this many peers with none answering, for this long, while another
 // network has peers, can't reach the swarm. It keeps one dial going, to see when it can again.
 const UNREACHABLE_AFTER_ATTEMPTS = 5
@@ -125,6 +127,9 @@ export class TorrentTransfer implements Transfer {
   private absentFromSeeds = new Set<string>()
   /** When the run last wrote down where each network stands (see logHeartbeat). */
   private loggedAt = 0
+  /** When the last tick ran, and the worst lateness seen since the last heartbeat. */
+  private tickedAt = 0
+  private worstLagMs = 0
 
   constructor(
     private readonly runtime: TorrentTransferTarget,
@@ -178,8 +183,20 @@ export class TorrentTransfer implements Transfer {
    * has gone quiet looks the same from the window whatever the reason; this says which networks
    * have seeds open, how many are waiting out a backoff, and what is actually arriving. */
   private logHeartbeat(now: number): void {
+    // How late this tick is tells us whether the main thread is keeping up: everything the
+    // download does runs on it, so a tick that should come every half second and comes seconds
+    // late means sockets aren't being read either. Worth knowing before blaming the network.
+    if (this.tickedAt > 0) {
+      this.worstLagMs = Math.max(this.worstLagMs, now - this.tickedAt - TICK_PERIOD_MS)
+    }
+    this.tickedAt = now
     if (now - this.loggedAt < HEARTBEAT_MS) return
     this.loggedAt = now
+    const lag = this.worstLagMs
+    this.worstLagMs = 0
+    if (lag > TICK_PERIOD_MS) {
+      logWebSeed(`main thread was busy: a tick ran ${(lag / 1000).toFixed(1)}s late`)
+    }
     const open = new Map<string, number>()
     const waiting = new Map<string, number>()
     for (const [key, conn] of this.webSeeds) {
