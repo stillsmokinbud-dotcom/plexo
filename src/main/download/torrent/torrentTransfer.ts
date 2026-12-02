@@ -14,7 +14,7 @@ import {
 } from '../transfer'
 import { createClient, isTorrentPrivate, loadClientNamer, storeNamed } from './engine'
 import { bitfieldOf, creditPiece, pickNetwork } from './peers'
-import { createWebSeed, isWebSeedKey, webSeedKey } from './webSeeds'
+import { createWebSeed, isWebSeedKey, TRANSIENT_ERROR_PROP, webSeedKey } from './webSeeds'
 
 const WEB_SEED_CONNECTIONS_PER_NETWORK_DEFAULT = WEB_SEED_CONNECTIONS_PER_NETWORK.default
 
@@ -24,6 +24,9 @@ const PEERS_PER_NETWORK = 30
  * consecutive failure, up to WEB_SEED_RETRY_MAX_MS. */
 const WEB_SEED_RETRY_BASE_MS = 5_000
 const WEB_SEED_RETRY_MAX_MS = 120_000
+/** After a transient server error (503, 429 etc.) back off much longer before retrying, so a
+ * carrier IP that archive.org is rate-limiting doesn't hammer the server pointlessly. */
+const WEB_SEED_TRANSIENT_RETRY_MS = 10 * 60 * 1000 // 10 minutes
 // A network that has dialled this many peers with none answering, for this long, while another
 // network has peers, can't reach the swarm. It keeps one dial going, to see when it can again.
 const UNREACHABLE_AFTER_ATTEMPTS = 5
@@ -355,10 +358,13 @@ export class TorrentTransfer implements Transfer {
                   // Schedule a retry with backoff so syncWebSeeds picks it up.
                   const failures = (this.webSeedFailures.get(key) ?? 0) + 1
                   this.webSeedFailures.set(key, failures)
-                  const delay = Math.min(
-                    WEB_SEED_RETRY_BASE_MS * 2 ** (failures - 1),
-                    WEB_SEED_RETRY_MAX_MS
-                  )
+                  // Transient server errors (503, 429 etc.) get a much longer backoff so a
+                  // carrier IP being rate-limited doesn't hammer the server every 2 minutes.
+                  const wasTransient =
+                    (conn as unknown as Record<string, unknown>)[TRANSIENT_ERROR_PROP] === true
+                  const delay = wasTransient
+                    ? WEB_SEED_TRANSIENT_RETRY_MS
+                    : Math.min(WEB_SEED_RETRY_BASE_MS * 2 ** (failures - 1), WEB_SEED_RETRY_MAX_MS)
                   this.webSeedRetryAt.set(key, Date.now() + delay)
                   setTimeout(() => this.host.reconcile(), delay)
                 }

@@ -1,7 +1,7 @@
 import type { Torrent, Wire } from 'webtorrent'
 import type { NetworkInterfaceInfo } from '../../../shared/types'
 import { StreamConnection } from '../../network/routes'
-import { fetchRange } from '../chunkDownloader'
+import { fetchRange, HttpStatusError } from '../chunkDownloader'
 
 // Web seeds (BEP 19): HTTP servers that hold a torrent's files, like the Internet Archive's, whose
 // torrents often have no peers at all and only these. webtorrent's own web seed fetches over
@@ -12,6 +12,10 @@ import { fetchRange } from '../chunkDownloader'
 /** How long a web seed request may take to answer before the network's connection is replaced. */
 const REQUEST_TIMEOUT_MS = 60_000
 const KEY_MARK = '#plexo-webseed:'
+
+/** Attached to a WebConn when it is destroyed due to a transient server error (e.g. 503), so the
+ * close handler in torrentTransfer can apply a longer backoff than for a plain connection drop. */
+export const TRANSIENT_ERROR_PROP = '__plexoTransientError'
 
 /** A web seed's key in the swarm: its URL, the network it is fetched over, and a slot index so
  * multiple connections to the same server on the same network each get their own identity. */
@@ -131,7 +135,16 @@ export async function createWebSeed(
         (chunks) => callback(null, Buffer.concat(chunks)),
         // webtorrent's request handler, which called this, then says the seed lacks the piece for
         // a while, so peers or other networks take it, and offers it again after.
-        (error: unknown) => callback(error instanceof Error ? error : new Error(String(error)))
+        (error: unknown) => {
+          // For transient server errors (503, 429, etc.) destroy this connection so the close
+          // handler in torrentTransfer applies a longer backoff, rather than spinning on requests
+          // that will keep failing (e.g. carrier IP being rate-limited by archive.org).
+          if (error instanceof HttpStatusError && error.isTransient()) {
+            ;(this as unknown as Record<string, unknown>)[TRANSIENT_ERROR_PROP] = true
+            this.destroy()
+          }
+          callback(error instanceof Error ? error : new Error(String(error)))
+        }
       )
     }
 
