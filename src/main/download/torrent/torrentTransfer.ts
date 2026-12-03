@@ -43,6 +43,10 @@ const jittered = (delay: number): number => Math.round(delay * (0.75 + Math.rand
 
 /** How often the run writes down where each network stands (see logHeartbeat). */
 const HEARTBEAT_MS = 30_000
+/** How long discoveries of files no seed has are gathered before they are left out together.
+ * Long enough that a torrent naming dozens of renamed files costs a handful of rebuilds rather
+ * than one each; short enough that the picker stops searching for them while it still matters. */
+const ABSENT_SWEEP_MS = 10_000
 /** The tick's own period, so lateness can be measured against it (see logHeartbeat). */
 const TICK_PERIOD_MS = 500
 // A network that has dialled this many peers with none answering, for this long, while another
@@ -129,6 +133,8 @@ export class TorrentTransfer implements Transfer {
   private absentFileSeeds = new Map<number, Set<string>>()
   /** Files already reported to the host as unfetchable, so each is reported once. */
   private skippedAbsent = new Set<number>()
+  /** Pending sweep that leaves the files found so far out of the download, all together. */
+  private absentSweep: NodeJS.Timeout | null = null
   /** When the run last wrote down where each network stands (see logHeartbeat). */
   private loggedAt = 0
   /** When the last tick ran, and the worst lateness seen since the last heartbeat. */
@@ -238,6 +244,8 @@ export class TorrentTransfer implements Transfer {
     this.absentFromSeeds.clear()
     this.absentFileSeeds.clear()
     this.skippedAbsent.clear()
+    if (this.absentSweep) clearTimeout(this.absentSweep)
+    this.absentSweep = null
     this.dialledOut.clear()
     this.twinRetryAt.clear()
     this.chosen.clear()
@@ -310,6 +318,8 @@ export class TorrentTransfer implements Transfer {
       this.absentFromSeeds.clear()
       this.absentFileSeeds.clear()
       this.skippedAbsent.clear()
+      if (this.absentSweep) clearTimeout(this.absentSweep)
+      this.absentSweep = null
       this.ended = null
     }
   }
@@ -482,7 +492,16 @@ export class TorrentTransfer implements Transfer {
     this.skippedAbsent.add(fileIndex)
     const name = this.torrent?.files[fileIndex]?.path ?? `file ${fileIndex}`
     logWebSeed(`no seed has "${name}" — it is being left out of this download`)
-    this.host.skipAbsentFiles?.([...this.skippedAbsent])
+    // Gathered, not sent one at a time. Leaving a file out rebuilds the whole choice — every
+    // piece of the torrent walked several times over, and the engine's wanted list built again —
+    // so doing it per file turns a torrent with dozens of renamed files into dozens of those,
+    // which is the stall this is supposed to end.
+    if (this.absentSweep) return
+    this.absentSweep = setTimeout(() => {
+      this.absentSweep = null
+      this.host.skipAbsentFiles?.([...this.skippedAbsent])
+    }, ABSENT_SWEEP_MS)
+    this.absentSweep.unref?.()
   }
 
   /** How long a closed web seed slot waits before it is opened again. A seed that said it was
