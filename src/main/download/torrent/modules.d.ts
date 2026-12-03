@@ -69,10 +69,19 @@ declare module 'webtorrent' {
     torrentFile: Uint8Array
     name: string
     length: number
+    /** Bytes in each piece but the last. */
+    pieceLength: number
     /** Bytes sent to peers. */
     uploaded: number
     /** In the torrent's order; a deselected file's pieces aren't fetched for it. */
-    files: { select(): void; deselect(): void; path: string; length: number }[]
+    files: {
+      select(): void
+      deselect(): void
+      path: string
+      length: number
+      /** Where the file starts in the torrent's bytes. */
+      offset: number
+    }[]
     pieces: unknown[]
     /** Takes pieces `start` to `end` out of every selection, trimming or splitting those that
      * reach further. */

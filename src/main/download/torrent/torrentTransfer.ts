@@ -47,6 +47,10 @@ const HEARTBEAT_MS = 30_000
  * Long enough that a torrent naming dozens of renamed files costs a handful of rebuilds rather
  * than one each; short enough that the picker stops searching for them while it still matters. */
 const ABSENT_SWEEP_MS = 10_000
+/** Distinct pieces of one file that must arrive and fail their hash before the file is taken to
+ * be a different file from the one the torrent describes. One or two can fail for ordinary
+ * reasons; several in the same file, never. */
+const BAD_PIECES_BEFORE_SKIP = 4
 /** The tick's own period, so lateness can be measured against it (see logHeartbeat). */
 const TICK_PERIOD_MS = 500
 // A network that has dialled this many peers with none answering, for this long, while another
@@ -135,6 +139,8 @@ export class TorrentTransfer implements Transfer {
   private skippedAbsent = new Set<number>()
   /** Pending sweep that leaves the files found so far out of the download, all together. */
   private absentSweep: NodeJS.Timeout | null = null
+  /** Pieces that arrived whole and failed their hash, by the file they belong to. */
+  private badPieces = new Map<number, Set<number>>()
   /** When the run last wrote down where each network stands (see logHeartbeat). */
   private loggedAt = 0
   /** When the last tick ran, and the worst lateness seen since the last heartbeat. */
@@ -244,6 +250,7 @@ export class TorrentTransfer implements Transfer {
     this.absentFromSeeds.clear()
     this.absentFileSeeds.clear()
     this.skippedAbsent.clear()
+    this.badPieces.clear()
     if (this.absentSweep) clearTimeout(this.absentSweep)
     this.absentSweep = null
     this.dialledOut.clear()
@@ -318,6 +325,7 @@ export class TorrentTransfer implements Transfer {
       this.absentFromSeeds.clear()
       this.absentFileSeeds.clear()
       this.skippedAbsent.clear()
+      this.badPieces.clear()
       if (this.absentSweep) clearTimeout(this.absentSweep)
       this.absentSweep = null
       this.ended = null
@@ -396,6 +404,7 @@ export class TorrentTransfer implements Transfer {
       this.syncWebSeeds()
     })
     torrent.on('error', (error: unknown) => this.host.failDownload(message(error), false, error))
+    torrent.on('warning', (warning: unknown) => this.onWarning(torrent, warning))
   }
 
   /**
@@ -475,6 +484,39 @@ export class TorrentTransfer implements Transfer {
     }
   }
 
+  /** A piece that arrived whole and then failed its hash means the bytes behind that name are
+   * not the bytes this torrent describes: a file replaced on the server since the torrent was
+   * made serves a perfectly good 200 for content that can never verify. Nothing says so — the
+   * speed reads full while not a byte is kept — so the pieces are counted per file, and a file
+   * that keeps failing is left out like one no seed has.
+   *
+   * A piece can also fail for an ordinary reason: a peer sending rubbish, a flipped bit. One or
+   * two are not evidence, which is why it takes several distinct pieces of the same file. */
+  private onWarning(torrent: Torrent, warning: unknown): void {
+    const failed = /^Piece (\d+) failed verification$/.exec(message(warning))
+    if (!failed) return
+    const index = Number(failed[1])
+    const start = index * torrent.pieceLength
+    const end = start + torrent.pieceLength - 1
+    for (const [fileIndex, file] of torrent.files.entries()) {
+      if (file.offset > end || file.offset + file.length <= start) continue
+      if (this.skippedAbsent.has(fileIndex)) continue
+      const failures = this.badPieces.get(fileIndex) ?? new Set<number>()
+      failures.add(index)
+      this.badPieces.set(fileIndex, failures)
+      if (failures.size === 1) {
+        logWebSeed(`piece ${index} of "${file.path}" arrived but did not match the torrent`)
+      }
+      if (failures.size < BAD_PIECES_BEFORE_SKIP) continue
+      logWebSeed(
+        `${failures.size} pieces of "${file.path}" arrived and none matched — what the server ` +
+          `holds under that name is not what this torrent describes; leaving it out`
+      )
+      this.skippedAbsent.add(fileIndex)
+      this.sweepAbsent()
+    }
+  }
+
   /** One seed has answered "not here" for a file. When every seed has said it of the same file,
    * there is nowhere left to fetch it from: the download is told to stop wanting it.
    *
@@ -492,10 +534,14 @@ export class TorrentTransfer implements Transfer {
     this.skippedAbsent.add(fileIndex)
     const name = this.torrent?.files[fileIndex]?.path ?? `file ${fileIndex}`
     logWebSeed(`no seed has "${name}" — it is being left out of this download`)
-    // Gathered, not sent one at a time. Leaving a file out rebuilds the whole choice — every
-    // piece of the torrent walked several times over, and the engine's wanted list built again —
-    // so doing it per file turns a torrent with dozens of renamed files into dozens of those,
-    // which is the stall this is supposed to end.
+    this.sweepAbsent()
+  }
+
+  /** Leaves out every file found unfetchable so far, together and a little later. Leaving one out
+   * rebuilds the whole choice — every piece of the torrent walked several times over, and the
+   * engine's wanted list built again — so doing it per file turns a torrent with dozens of them
+   * into dozens of those, which is the stall this is meant to end. */
+  private sweepAbsent(): void {
     if (this.absentSweep) return
     this.absentSweep = setTimeout(() => {
       this.absentSweep = null

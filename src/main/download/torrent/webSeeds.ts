@@ -14,11 +14,12 @@ import { logWebSeed } from './webSeedLog'
 const REQUEST_TIMEOUT_MS = 60_000
 /** Failures in a row after which the slot is closed and opened again on a new connection. */
 const FAILURES_BEFORE_RECYCLE = 4
-/** The server has answered, and the answer is that this file is not there. Asking again — on this
- * connection or any other — gets the same answer, so the file is dropped for the run. A torrent
- * can outlive the files it names: archive.org renames things, and a .torrent made before the
- * rename asks for paths that no longer exist. */
-const ABSENT_STATUSES = [404, 410]
+/** The server has answered, and the answer is that what this torrent asks for is not there.
+ * Asking again — on this connection or any other — gets the same answer, so the file is dropped
+ * for the run. A torrent can outlive the files it names: 404 and 410 are the file renamed or
+ * removed, and 416 is the file still there but shorter than the torrent says, so the bytes at
+ * the end of it were never written. Either way the file the torrent describes is gone. */
+const ABSENT_STATUSES = [404, 410, 416]
 const KEY_MARK = '#plexo-webseed:'
 
 /** One file's share of a block, and where to get it. `url` is null for BEP 47 padding, which is
