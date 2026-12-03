@@ -21,6 +21,16 @@ const FAILURES_BEFORE_RECYCLE = 4
 const ABSENT_STATUSES = [404, 410]
 const KEY_MARK = '#plexo-webseed:'
 
+/** One file's share of a block, and where to get it. `url` is null for BEP 47 padding, which is
+ * zeros and never on the server. */
+export interface WebSeedPart {
+  url: string | null
+  start: number
+  end: number
+  /** Index of the file in the torrent. */
+  file: number
+}
+
 /** A file this seed has already been told it does not have. Thrown without going near the
  * network, so the wire's one request slot is free again at once for a piece it can actually get. */
 class AbsentFromSeedError extends Error {
@@ -99,16 +109,24 @@ export function rangesFor(
   torrent: WebSeedTorrent,
   rangeStart: number,
   length: number
-): { url: string | null; start: number; end: number }[] {
+): WebSeedPart[] {
   const rangeEnd = rangeStart + length - 1
-  if (torrent.files.length <= 1) return [{ url: seedUrl, start: rangeStart, end: rangeEnd }]
-  return torrent.files
-    .filter((file) => file.offset <= rangeEnd && file.offset + file.length > rangeStart)
-    .map((file) => ({
+  if (torrent.files.length <= 1) {
+    return [{ url: seedUrl, start: rangeStart, end: rangeEnd, file: 0 }]
+  }
+  const parts: WebSeedPart[] = []
+  torrent.files.forEach((file, index) => {
+    if (file.offset > rangeEnd || file.offset + file.length <= rangeStart) return
+    parts.push({
       url: isPadding(file) ? null : fileUrl(seedUrl, file.path),
       start: Math.max(rangeStart - file.offset, 0),
-      end: Math.min(file.offset + file.length - 1, rangeEnd) - file.offset
-    }))
+      end: Math.min(file.offset + file.length - 1, rangeEnd) - file.offset,
+      // Which file this part came from, so a seed that answers 404 can say which one is gone
+      // and not merely that something in this block was.
+      file: index
+    })
+  })
+  return parts
 }
 
 /**
@@ -127,7 +145,11 @@ export async function createWebSeed(
   throttle?: (bytes: number) => number,
   /** File URLs the servers have said they don't have, shared by every slot on every network for
    * this run: one 404 is enough for all of them to stop asking. */
-  absent?: Set<string>
+  absent?: Set<string>,
+  /** Called the first time this seed answers "not here" for a file, with its index in the
+   * torrent. Once every seed has said it of the same file, nothing can fetch it and the download
+   * stops wanting it (see TorrentTransfer.noteAbsentFile). */
+  onAbsentFile?: (fileIndex: number) => void
 ): Promise<WebConnLike> {
   const WebConn = await loadWebConn()
   const key = webSeedKey(url, networkId, slot)
@@ -164,11 +186,7 @@ export async function createWebSeed(
     /** One file's share of a block. A file the server has already disowned is refused here,
      * before the network, so a torrent that names files the server no longer has costs a
      * rejected promise rather than a request and a wait. */
-    private async fetchPart(part: {
-      url: string | null
-      start: number
-      end: number
-    }): Promise<Buffer> {
+    private async fetchPart(part: WebSeedPart): Promise<Buffer> {
       // BEP 47 padding: zeros, never on the server.
       if (part.url === null) return Buffer.alloc(part.end - part.start + 1)
       if (absent?.has(part.url)) throw new AbsentFromSeedError(part.url)
@@ -184,12 +202,13 @@ export async function createWebSeed(
         return body
       } catch (error) {
         if (error instanceof HttpStatusError && ABSENT_STATUSES.includes(error.status)) {
-          if (absent && !absent.has(part.url)) {
-            absent.add(part.url)
+          if (!absent || !absent.has(part.url)) {
+            absent?.add(part.url)
             logWebSeed(
               `HTTP ${error.status}: the server does not have this file, and will not be asked ` +
                 `for it again — ${decodeURIComponent(part.url)}`
             )
+            onAbsentFile?.(part.file)
           }
         }
         throw error

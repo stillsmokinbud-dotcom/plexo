@@ -115,6 +115,9 @@ export interface TransferHost {
   refreshLink?(): Promise<boolean> | undefined
   /** How many simultaneous web seed connections to open per network per URL. */
   webSeedConnectionsPerNetwork?(): number
+  /** Every web seed has answered "not here" for these files (by index in the torrent), so there
+   * is nowhere left to fetch them from. Leaves them out of the download, like unticking them. */
+  skipAbsentFiles?(indices: number[]): void
 }
 
 // Raw per-event deltas are too noisy to display (socket buffers flush in

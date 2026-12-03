@@ -125,6 +125,10 @@ export class TorrentTransfer implements Transfer {
    * one answer is enough for all of them to stop asking — a .torrent can name files the server
    * has since renamed, and those would otherwise be requested for the life of the download. */
   private absentFromSeeds = new Set<string>()
+  /** Which seeds have answered "not here" for each file, by index in the torrent. */
+  private absentFileSeeds = new Map<number, Set<string>>()
+  /** Files already reported to the host as unfetchable, so each is reported once. */
+  private skippedAbsent = new Set<number>()
   /** When the run last wrote down where each network stands (see logHeartbeat). */
   private loggedAt = 0
   /** When the last tick ran, and the worst lateness seen since the last heartbeat. */
@@ -232,6 +236,8 @@ export class TorrentTransfer implements Transfer {
     this.webSeedFailures.clear()
     this.webSeedRetryAt.clear()
     this.absentFromSeeds.clear()
+    this.absentFileSeeds.clear()
+    this.skippedAbsent.clear()
     this.dialledOut.clear()
     this.twinRetryAt.clear()
     this.chosen.clear()
@@ -302,6 +308,8 @@ export class TorrentTransfer implements Transfer {
       this.webSeedFailures.clear()
       this.webSeedRetryAt.clear()
       this.absentFromSeeds.clear()
+      this.absentFileSeeds.clear()
+      this.skippedAbsent.clear()
       this.ended = null
     }
   }
@@ -413,7 +421,8 @@ export class TorrentTransfer implements Transfer {
             () => this.host.networks.find(network.id),
             slot,
             (bytes) => this.host.limits.take(network.id, bytes),
-            this.absentFromSeeds
+            this.absentFromSeeds,
+            (fileIndex) => this.noteAbsentFile(fileIndex, url, urls.length)
           )
             .then((conn) => {
               const stillWanted =
@@ -454,6 +463,26 @@ export class TorrentTransfer implements Transfer {
         }
       }
     }
+  }
+
+  /** One seed has answered "not here" for a file. When every seed has said it of the same file,
+   * there is nowhere left to fetch it from: the download is told to stop wanting it.
+   *
+   * A torrent names files at the paths they had when it was made, and a server is free to rename
+   * them afterwards — archive.org does. Left in, those files' pieces stay wanted for the life of
+   * the download, and once the pieces that can be fetched run out they are all the piece picker
+   * has to look through: every wire asking what to fetch next walks the whole torrent, finds
+   * nothing it can have, and asks again. That search is what locks the main thread up.
+   */
+  private noteAbsentFile(fileIndex: number, seedUrl: string, seeds: number): void {
+    const said = this.absentFileSeeds.get(fileIndex) ?? new Set<string>()
+    said.add(seedUrl)
+    this.absentFileSeeds.set(fileIndex, said)
+    if (said.size < seeds || this.skippedAbsent.has(fileIndex)) return
+    this.skippedAbsent.add(fileIndex)
+    const name = this.torrent?.files[fileIndex]?.path ?? `file ${fileIndex}`
+    logWebSeed(`no seed has "${name}" — it is being left out of this download`)
+    this.host.skipAbsentFiles?.([...this.skippedAbsent])
   }
 
   /** How long a closed web seed slot waits before it is opened again. A seed that said it was

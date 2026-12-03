@@ -173,9 +173,38 @@ test.describe('a web seed that is missing a file', () => {
       50
     )
     expect(parts).toEqual([
-      { url: 'https://host/item/a.bin', start: 50, end: 59 },
-      { url: null, start: 0, end: 9 },
-      { url: 'https://host/item/b.bin', start: 0, end: 29 }
+      { url: 'https://host/item/a.bin', start: 50, end: 59, file: 0 },
+      { url: null, start: 0, end: 9, file: 1 },
+      { url: 'https://host/item/b.bin', start: 0, end: 29, file: 2 }
     ])
+  })
+
+  test('names the file a 404 was for, once, and not padding', async () => {
+    const { base, close } = await server()
+    const absent = new Set<string>()
+    const named: number[] = []
+    const seed = await createWebSeed(
+      base,
+      'lo',
+      torrent as never,
+      () => loopback,
+      0,
+      undefined,
+      absent,
+      (index) => named.push(index)
+    )
+    ;(seed as unknown as { _torrent: unknown })._torrent = torrent
+
+    // RENAMED is the torrent's second file. Asking repeatedly names it once: a caller counting
+    // how many seeds have disowned a file must not be told the same thing twice by one of them.
+    for (let i = 0; i < 4; i++) await ask(seed, 1)
+    expect(named).toEqual([1])
+
+    // The file that is there never gets named.
+    expect(await ask(seed, 0)).toBeNull()
+    expect(named).toEqual([1])
+
+    seed.destroy()
+    await close()
   })
 })

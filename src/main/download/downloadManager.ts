@@ -70,7 +70,7 @@ import { browserContextFrom } from './browserContext'
 import { describeTorrent, probedTorrentFile } from './torrent/metadata'
 import { TorrentDestination } from './torrent/torrentDestination'
 import { TorrentTransfer } from './torrent/torrentTransfer'
-import { flushWebSeedLog } from './torrent/webSeedLog'
+import { flushWebSeedLog, logWebSeed } from './torrent/webSeedLog'
 import { TelegramTransfer } from './telegramTransfer'
 import { NzbDestination } from './nzb/nzbDestination'
 import {
@@ -773,7 +773,8 @@ export class DownloadManager {
         this.failDownload(runtime, message, discard, cause),
       failNetwork: (network, cause) => this.failNetwork(runtime, network, cause),
       scheduleUpdate: () => this.scheduleUpdate(runtime),
-      webSeedConnectionsPerNetwork: () => this._webSeedConnectionsPerNetwork
+      webSeedConnectionsPerNetwork: () => this._webSeedConnectionsPerNetwork,
+      skipAbsentFiles: (indices) => void this.skipAbsentFiles(target.state.id, indices)
     }
     const runtime: TorrentDownloadRuntime = Object.assign(target, this.runtimeFields(), {
       kind: 'torrent' as const,
@@ -2037,6 +2038,42 @@ export class DownloadManager {
     runtime.transfer.filesChosen()
     // Sent now, ahead of the answer: the window shows the choice from the state it's sent.
     this.pushUpdate(runtime)
+  }
+
+  /** Leaves out files that every web seed has answered "not here" for, as if they had been
+   * unticked. There is nowhere left to fetch them from, and a file that is wanted but cannot be
+   * had is worse than one that isn't wanted at all: its pieces stay in the picker's search for
+   * the life of the download, and once the pieces that can be fetched run out, every wire asking
+   * what to fetch next walks the whole torrent and finds nothing. Files already on disk are kept
+   * whatever the seeds say, and a file a peer could still bring is only given up because no web
+   * seed has it — the swarm may yet have it, so it stays if it is already in.
+   */
+  private async skipAbsentFiles(id: string, indices: number[]): Promise<void> {
+    const runtime = this.runtimes.get(id)
+    if (runtime?.kind !== 'torrent') return
+    const torrent = await this.torrentInfo(id)
+    if (!torrent || this.runtimes.get(id) !== runtime) return
+    const completed = runtime.pieces.map((piece) => piece.status === 'completed')
+    const finished = finishedFiles(torrent.files, torrent.pieceLength, completed)
+    const dropping = new Set(indices.filter((index) => !finished.has(index)))
+    if (dropping.size === 0) return
+    const chosen =
+      chosenFiles(runtime.state.files.selected, torrent.files.length) ??
+      new Set(torrent.files.map((_, index) => index))
+    const keeping = [...chosen].filter((index) => !dropping.has(index))
+    if (keeping.length === chosen.size) return
+    const gone = chosen.size - keeping.length
+    try {
+      await this.chooseTorrentFiles(id, keeping)
+      logWebSeed(
+        `${gone} file${gone === 1 ? '' : 's'} no seed has ${gone === 1 ? 'is' : 'are'} now left ` +
+          `out of "${runtime.state.fileName}"`
+      )
+    } catch (error) {
+      // Nothing here is worth failing a running download over: the files stay wanted, which is
+      // how it behaved before, and the next seed to answer 404 tries again.
+      logWebSeed(`could not leave out ${gone} file(s) no seed has: ${String(error)}`)
+    }
   }
 
   /** A torrent download's trackers: default trackers from the .torrent, and any custom trackers added. */
