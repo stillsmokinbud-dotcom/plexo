@@ -5,6 +5,7 @@ import {
   formatEta,
   formatPercent,
   formatSpeed,
+  linksIn,
   speedTicks
 } from '../src/renderer/src/utils/format'
 
@@ -58,5 +59,38 @@ test.describe('formatting @smoke', () => {
     expect(
       describeError(new Error('No selected network has an address compatible with ssl.example.com'))
     ).toBe('No selected network has an address compatible with ssl.example.com')
+  })
+})
+
+test.describe('linksIn', () => {
+  test('takes the links out of pasted text, in order and without repeats', () => {
+    expect(
+      linksIn(
+        [
+          'https://example.org/a.zip',
+          '  https://example.org/b.zip  ',
+          '',
+          'https://example.org/a.zip',
+          'magnet:?xt=urn:btih:abc'
+        ].join('\n')
+      )
+    ).toEqual(['https://example.org/a.zip', 'https://example.org/b.zip', 'magnet:?xt=urn:btih:abc'])
+  })
+
+  test('leaves out what is not a link, so a list copied from a page pastes as it stands', () => {
+    expect(
+      linksIn(
+        ['# Missing files', 'https://example.org/one.zip', 'see also:', 'not a link'].join('\n')
+      )
+    ).toEqual(['https://example.org/one.zip'])
+  })
+
+  test('is empty for text holding no links, so a stray paste changes nothing', () => {
+    expect(linksIn('just some words\nand more')).toEqual([])
+    expect(linksIn('')).toEqual([])
+  })
+
+  test('one link alone is still one link, so single pastes keep their own path', () => {
+    expect(linksIn('https://example.org/only.zip')).toEqual(['https://example.org/only.zip'])
   })
 })

@@ -315,3 +315,15 @@ export { describeError }
 export function linkExpired(download: DownloadState): boolean {
   return download.kind === 'http' && download.status === 'error' && linkRefused(download.error)
 }
+
+/** The links in a block of pasted text, one a line, in order and without repeats. Anything that
+ * isn't a link — a blank line, a stray heading, a trailing comment — is left out rather than
+ * taken as one, so a list copied out of a page or a file can be pasted as it stands. */
+export function linksIn(text: string): string[] {
+  const seen = new Set<string>()
+  for (const line of text.split(/\r?\n/)) {
+    const link = acceptedLink(line)
+    if (link) seen.add(link)
+  }
+  return [...seen]
+}

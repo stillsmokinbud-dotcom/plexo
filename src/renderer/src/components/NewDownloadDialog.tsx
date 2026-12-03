@@ -23,6 +23,7 @@ import {
   describeFileCount,
   fileExtensionBadge,
   formatBytes,
+  linksIn,
   toDisplayPath
 } from '../utils/format'
 import { Button } from './ui/button'
@@ -130,6 +131,12 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
   const formatSpeedLimit = useFormatSpeedLimit()
   const linkInput = useRef<HTMLInputElement>(null)
 
+  // A list pasted in at once (one link a line). Kept apart from `url`, which is the single link
+  // the dialog checks and describes: a list isn't checked ahead of time, because that would be a
+  // request per link before anything has started, and the list is usually long.
+  const [batch, setBatch] = useState<string[] | null>(null)
+  const [batchDone, setBatchDone] = useState(0)
+  const [batchFailed, setBatchFailed] = useState<{ url: string; why: string }[]>([])
   const [probe, setProbe] = useState<ProbeState>({ status: 'idle' })
   // Tracks deselections rather than selections, so a newly-detected interface starts selected.
   // Starts from the last download's pick: the networks it left out are saved as `off`.
@@ -263,23 +270,30 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
         )
       : []
 
-  const canStart =
-    probe.status === 'ready' &&
-    (!torrent || chosenFiles.length > 0) &&
-    (!nzb || !!server) &&
-    selectedInterfaceIds.length > 0 &&
-    Boolean(destinationDir) &&
-    !hasInsufficientSpace &&
-    !starting
+  // A pasted list needs no check of its own: each link is checked as it starts. What it does
+  // need is somewhere to put them and something to fetch them over.
+  const canStartBatch =
+    Boolean(batch) && selectedInterfaceIds.length > 0 && Boolean(destinationDir) && !starting
+  const canStart = batch
+    ? canStartBatch
+    : probe.status === 'ready' &&
+      (!torrent || chosenFiles.length > 0) &&
+      (!nzb || !!server) &&
+      selectedInterfaceIds.length > 0 &&
+      Boolean(destinationDir) &&
+      !hasInsufficientSpace &&
+      !starting
   const startLabel = starting
     ? 'Starting'
-    : probe.status === 'probing'
-      ? 'Checking'
-      : scheduledWait
-        ? 'Add to scheduled queue'
-        : full
-          ? 'Add to queue'
-          : 'Download'
+    : batch
+      ? `Download ${batch.length} files`
+      : probe.status === 'probing'
+        ? 'Checking'
+        : scheduledWait
+          ? 'Add to scheduled queue'
+          : full
+            ? 'Add to queue'
+            : 'Download'
 
   // Two networks on one subnet: the OS sends both down one route, so there's nothing to combine.
   let subnetConflict: { subnet: string; names: string[] } | null = null
@@ -347,6 +361,53 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
     } catch (error) {
       setStartError(describeError(error))
       setStarting(false)
+    }
+  }
+
+  /** Starts a pasted list, one link after another: each is checked and queued the way a single
+   * one is, with the folder and networks chosen here. Sequential on purpose — checking dozens of
+   * links at once is a burst of requests at one server, which is how a server starts refusing.
+   * One that fails is noted and the rest go on; nothing is lost but that link. */
+  const handleStartBatch = async (): Promise<void> => {
+    if (!batch || starting) return
+    setStarting(true)
+    setStartError(null)
+    setBatchDone(0)
+    setBatchFailed([])
+    const failed: { url: string; why: string }[] = []
+    for (const [index, link] of batch.entries()) {
+      try {
+        const result = await window.plexo.probeUrl(link)
+        const common = {
+          url: result.finalUrl,
+          destinationDir,
+          suggestedFileName: result.suggestedFileName,
+          totalBytes: result.totalBytes ?? 0,
+          supportsRanges: result.supportsRanges,
+          interfaceIds: selectedInterfaceIds,
+          etag: result.etag,
+          lastModified: result.lastModified
+        }
+        await window.plexo.startDownload(
+          result.kind === 'torrent'
+            ? { ...common, kind: 'torrent', infoHash: result.torrent.infoHash }
+            : result.kind === 'nzb'
+              ? { ...common, kind: 'nzb', nzbHash: result.nzb.hash }
+              : { ...common, kind: 'http', requestedUrl: result.requestedUrl }
+        )
+      } catch (error) {
+        failed.push({ url: link, why: describeError(error) })
+        setBatchFailed([...failed])
+      }
+      setBatchDone(index + 1)
+    }
+    setStarting(false)
+    // All of them queued: the dialog has done its job. Any that failed stay on screen with
+    // their reason, so the list can be put right and pasted again.
+    if (failed.length === 0) {
+      setBatch(null)
+      useAppStore.setState({ view: { name: 'list' } })
+      onDone()
     }
   }
 
@@ -422,7 +483,7 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
       className="flex min-h-0 flex-col"
       onSubmit={(event) => {
         event.preventDefault()
-        void handleStart()
+        void (batch ? handleStartBatch() : handleStart())
       }}
     >
       <div className="flex items-center gap-2 border-b-[0.5px] border-border py-3 pr-3 pl-5">
@@ -470,7 +531,18 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
               type="text"
               value={url}
               onChange={(event) => setUrl(event.target.value)}
-              placeholder="Paste a link: https:// or magnet:"
+              onPaste={(event) => {
+                // A single link is pasted as it always was. Several at once become a list: the
+                // field holds one line, so without this they would arrive run together.
+                const lines = linksIn(event.clipboardData.getData('text'))
+                if (lines.length < 2) return
+                event.preventDefault()
+                setUrl('')
+                setBatch(lines)
+                setBatchDone(0)
+                setBatchFailed([])
+              }}
+              placeholder="Paste a link: https:// or magnet: — or several, one a line"
               spellCheck={false}
               aria-label="Link"
               className="min-w-0 flex-1 border-none bg-transparent font-mono text-[13px] text-foreground outline-none"
@@ -508,6 +580,58 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
             <TooltipContent>Open a .torrent or .nzb file</TooltipContent>
           </Tooltip>
         </div>
+
+        {batch && (
+          <div className="flex flex-col gap-2 rounded-[9px] border border-input bg-[var(--input-bg)] px-3 py-2.5">
+            <div className="flex items-center gap-2">
+              <span className="text-[13px] font-medium text-foreground">
+                {batch.length} links pasted
+              </span>
+              {starting && (
+                <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
+                  starting {batchDone} of {batch.length}
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={starting}
+                onClick={() => {
+                  setBatch(null)
+                  setBatchFailed([])
+                  linkInput.current?.focus()
+                }}
+                className="ml-auto text-[12px] text-muted-foreground hover:text-foreground disabled:opacity-50"
+              >
+                Clear
+              </button>
+            </div>
+            <p className="text-[12px] text-muted-foreground">
+              Each goes to the folder and networks below. They are checked as they start, so one
+              that cannot be reached is skipped and the rest carry on.
+            </p>
+            {batchFailed.length > 0 && (
+              <div className="flex flex-col gap-1 border-t border-input pt-2">
+                <span className="text-[12px] font-medium text-destructive">
+                  {batchFailed.length} could not start
+                </span>
+                {batchFailed.slice(0, 5).map((failure) => (
+                  <span
+                    key={failure.url}
+                    className="truncate font-mono text-[11.5px] text-muted-foreground"
+                    title={`${failure.url} — ${failure.why}`}
+                  >
+                    {failure.url}
+                  </span>
+                ))}
+                {batchFailed.length > 5 && (
+                  <span className="text-[11.5px] text-muted-foreground">
+                    and {batchFailed.length - 5} more
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {shownLink?.from && (
           <div className="flex h-6 items-center gap-1.5 self-start rounded-full border-[0.5px] border-[var(--color-wifi-border)] bg-[var(--color-wifi-bg)] px-2.5 text-[12px] font-medium text-[var(--color-wifi-text)]">
