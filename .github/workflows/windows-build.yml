@@ -8,7 +8,9 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  # The installer is published as a release as well as an artifact: a release asset downloads
+  # without a GitHub login, so updating can be a script rather than a trip through the browser.
+  contents: write
 
 jobs:
   build:
@@ -41,3 +43,21 @@ jobs:
           name: Plexo-Windows
           path: dist/*.exe
           if-no-files-found: error
+
+      # One moving "latest" release holding the newest installer, so a script can always fetch
+      # it from the same address. Only from the branch being worked on, so a build from anywhere
+      # else can't quietly become what everyone installs.
+      - name: Publish as the latest build
+        if: github.ref == 'refs/heads/multi-network-webseeds'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          installer=$(ls dist/*.exe | head -1)
+          gh release delete latest --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release create latest "$installer#plexo-setup.exe" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Latest build" \
+            --notes "Built from ${GITHUB_SHA:0:7} on $(date -u '+%Y-%m-%d %H:%M UTC')."
