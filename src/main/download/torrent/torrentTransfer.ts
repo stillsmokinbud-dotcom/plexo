@@ -20,6 +20,7 @@ import { createClient, isTorrentPrivate, loadClientNamer, storeNamed } from './e
 import { bitfieldOf, creditPiece, pickNetwork } from './peers'
 import { createWebSeed, isWebSeedKey, webSeedKey } from './webSeeds'
 import { logWebSeed } from './webSeedLog'
+import { accountedMs, takeReport, timed } from '../../mainThreadWork'
 
 const WEB_SEED_CONNECTIONS_PER_NETWORK_DEFAULT = WEB_SEED_CONNECTIONS_PER_NETWORK.default
 
@@ -210,8 +211,19 @@ export class TorrentTransfer implements Transfer {
     this.loggedAt = now
     const lag = this.worstLagMs
     this.worstLagMs = 0
+    // What the labels add up to against what the clock lost. A large gap is the answer to a
+    // different question than a large total: it says the time went somewhere nothing measures
+    // — reading off the disk, or inside the torrent engine — not into any work named here.
+    const accounted = accountedMs()
+    const held = takeReport()
     if (lag > TICK_PERIOD_MS) {
-      logWebSeed(`main thread was busy: a tick ran ${(lag / 1000).toFixed(1)}s late`)
+      logWebSeed(
+        `main thread was busy: a tick ran ${(lag / 1000).toFixed(1)}s late; ` +
+          `${(accounted / 1000).toFixed(1)}s of work is accounted for` +
+          (held === null ? '' : ` — ${held}`)
+      )
+    } else if (held !== null) {
+      logWebSeed(`main thread held by: ${held}`)
     }
     const open = new Map<string, number>()
     const waiting = new Map<string, number>()
@@ -357,10 +369,12 @@ export class TorrentTransfer implements Transfer {
   /** Asks the engine for the chosen files' pieces only, all of them with no choice made. What it
    * fetched before stays: a deselected piece just isn't asked for. */
   private selectFiles(torrent: Torrent): void {
-    const chosen = this.runtime.requestPayload.selectedFiles
-    if (torrent.pieces.length > 0) torrent.deselect(0, torrent.pieces.length - 1)
-    torrent.files.forEach((file, index) => {
-      if (!chosen || chosen.includes(index)) file.select()
+    timed('engine select', () => {
+      const chosen = this.runtime.requestPayload.selectedFiles
+      if (torrent.pieces.length > 0) torrent.deselect(0, torrent.pieces.length - 1)
+      torrent.files.forEach((file, index) => {
+        if (!chosen || chosen.includes(index)) file.select()
+      })
     })
   }
 

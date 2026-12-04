@@ -71,6 +71,7 @@ import { describeTorrent, probedTorrentFile } from './torrent/metadata'
 import { TorrentDestination } from './torrent/torrentDestination'
 import { TorrentTransfer } from './torrent/torrentTransfer'
 import { flushWebSeedLog, logWebSeed } from './torrent/webSeedLog'
+import { timed } from '../mainThreadWork'
 import { TelegramTransfer } from './telegramTransfer'
 import { NzbDestination } from './nzb/nzbDestination'
 import {
@@ -1014,7 +1015,7 @@ export class DownloadManager {
       if (probe.kind !== 'torrent') return null
       const { torrent } = probe
       const old = persisted.state
-      const pieces = restorePieces(old, saved)
+      const pieces = timed('restore pieces', () => restorePieces(old, saved))
       if (!pieces) return null
       const chosen = chosenFiles(requestPayload.selectedFiles, torrent.files.length)
       state = {
@@ -1026,7 +1027,7 @@ export class DownloadManager {
         pieceLength: torrent.pieceLength,
         files: choiceOf(chosen, torrent.files.length),
         // Its pieces no chosen file needs are skipped again.
-        skippedBytes: choosePieces(pieces, torrent, chosen),
+        skippedBytes: timed('choose pieces', () => choosePieces(pieces, torrent, chosen)),
         uploadSpeedBytesPerSec: 0
       }
       runtime = this.newTorrentRuntime(
@@ -2016,7 +2017,9 @@ export class DownloadManager {
 
     const chosen = chosenFiles(selected, torrent.files.length)
     const completed = runtime.pieces.map((piece) => piece.status === 'completed')
-    const finished = finishedFiles(torrent.files, torrent.pieceLength, completed)
+    const finished = timed('finished files', () =>
+      finishedFiles(torrent.files, torrent.pieceLength, completed)
+    )
     if (chosen && [...finished].some((index) => !chosen.has(index))) {
       throw new Error('A file that’s already downloaded stays')
     }
@@ -2033,7 +2036,9 @@ export class DownloadManager {
 
     runtime.state.files = choiceOf(chosen, torrent.files.length)
     runtime.requestPayload.selectedFiles = runtime.state.files.selected
-    runtime.state.skippedBytes = choosePieces(runtime.pieces, torrent, chosen)
+    runtime.state.skippedBytes = timed('choose pieces', () =>
+      choosePieces(runtime.pieces, torrent, chosen)
+    )
     runtime.file.unwanted = unchosenPaths(torrent, chosen)
     runtime.transfer.filesChosen()
     // Sent now, ahead of the answer: the window shows the choice from the state it's sent.
@@ -2054,7 +2059,9 @@ export class DownloadManager {
     const torrent = await this.torrentInfo(id)
     if (!torrent || this.runtimes.get(id) !== runtime) return
     const completed = runtime.pieces.map((piece) => piece.status === 'completed')
-    const finished = finishedFiles(torrent.files, torrent.pieceLength, completed)
+    const finished = timed('finished files', () =>
+      finishedFiles(torrent.files, torrent.pieceLength, completed)
+    )
     const dropping = new Set(indices.filter((index) => !finished.has(index)))
     if (dropping.size === 0) return
     const chosen =
@@ -2711,27 +2718,35 @@ export class DownloadManager {
   /** What the window hasn't been sent yet: the download's state, and the work units that moved. */
   private takeUpdate(runtime: DownloadRuntime): DownloadUpdate {
     if (runtime.kind === 'http') {
-      const changed = this.changedUnits(runtime, runtime.blocks)
+      const changed = timed('ui diff', () => this.changedUnits(runtime, runtime.blocks))
       const { blocks: omittedBlocks, ...state } = runtime.state
       void omittedBlocks
-      return structuredClone({ seq: ++runtime.sentUpdates, state, blocks: changed })
+      return timed('ui copy', () =>
+        structuredClone({ seq: ++runtime.sentUpdates, state, blocks: changed })
+      )
     }
     if (runtime.kind === 'telegram') {
-      const changed = this.changedUnits(runtime, runtime.blocks)
+      const changed = timed('ui diff', () => this.changedUnits(runtime, runtime.blocks))
       const { blocks: omittedBlocks, ...state } = runtime.state
       void omittedBlocks
-      return structuredClone({ seq: ++runtime.sentUpdates, state, blocks: changed })
+      return timed('ui copy', () =>
+        structuredClone({ seq: ++runtime.sentUpdates, state, blocks: changed })
+      )
     }
     if (runtime.kind === 'nzb') {
-      const changed = this.changedUnits(runtime, runtime.blocks)
+      const changed = timed('ui diff', () => this.changedUnits(runtime, runtime.blocks))
       const { blocks: omittedBlocks, ...state } = runtime.state
       void omittedBlocks
-      return structuredClone({ seq: ++runtime.sentUpdates, state, blocks: changed })
+      return timed('ui copy', () =>
+        structuredClone({ seq: ++runtime.sentUpdates, state, blocks: changed })
+      )
     }
     const changed = this.changedUnits(runtime, runtime.pieces)
     const { pieces: omittedPieces, ...state } = runtime.state
     void omittedPieces
-    return structuredClone({ seq: ++runtime.sentUpdates, state, pieces: changed })
+    return timed('ui copy', () =>
+      structuredClone({ seq: ++runtime.sentUpdates, state, pieces: changed })
+    )
   }
 
   private changedUnits<T extends DownloadUnitState>(runtime: DownloadRuntime, units: T[]): T[] {
@@ -2821,7 +2836,7 @@ export class DownloadManager {
           version: 7,
           savedAt: Date.now(),
           state: structuredClone(state),
-          ...saveBlocks(unitsOf(runtime)),
+          ...timed('checkpoint', () => saveBlocks(unitsOf(runtime))),
           ...(missing?.length && { missing }),
           partialPath: runtime.file.path,
           publicationPath: runtime.publicationPath,
