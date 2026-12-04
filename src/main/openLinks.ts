@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
-import { app, type BrowserWindow } from 'electron'
+import { app, type BrowserWindow, screen } from 'electron'
 import { IpcChannels } from '../shared/ipc-channels'
 import type { BrowserContext, PendingLink } from '../shared/types'
 
@@ -41,8 +41,48 @@ export function linkFromArgs(argv: readonly string[]): string | null {
 
 /** Windows and macOS keep a background app from taking focus: Windows only flashes the taskbar
  * button unless the window is briefly on top, and macOS needs `steal`. */
+/** Enough of the window in both directions to see it and take hold of its title bar. */
+const MIN_VISIBLE_PX = 80
+
+/** Puts the window somewhere it can actually be seen, if it isn't already.
+ *
+ * A window keeps its place while the monitors around it change: one is unplugged, or asleep when
+ * the machine wakes, or the arrangement is redrawn, and the place it kept is no longer on any
+ * display. Showing it then does everything it says — restores it, shows it, gives it focus — and
+ * the window is nowhere on screen. Nothing looks wrong from the app's side, which is what makes
+ * it so hard to tell from a hang.
+ */
+export function ensureOnScreen(window: BrowserWindow): void {
+  if (window.isDestroyed() || window.isFullScreen()) return
+  const bounds = window.getBounds()
+  const seen = screen.getAllDisplays().some(({ workArea }) => {
+    const across =
+      Math.min(bounds.x + bounds.width, workArea.x + workArea.width) -
+      Math.max(bounds.x, workArea.x)
+    const down =
+      Math.min(bounds.y + bounds.height, workArea.y + workArea.height) -
+      Math.max(bounds.y, workArea.y)
+    return across >= MIN_VISIBLE_PX && down >= MIN_VISIBLE_PX
+  })
+  if (seen) return
+  // Onto the main display, whole and centred: the window has no place of its own to go back to,
+  // and the main display is where its owner is looking.
+  const { workArea } = screen.getPrimaryDisplay()
+  const width = Math.min(bounds.width, workArea.width)
+  const height = Math.min(bounds.height, workArea.height)
+  window.setBounds({
+    width,
+    height,
+    x: workArea.x + Math.round((workArea.width - width) / 2),
+    y: workArea.y + Math.round((workArea.height - height) / 2)
+  })
+}
+
 export function bringForward(window: BrowserWindow): void {
   if (window.isMinimized()) window.restore()
+  // Before showing it, not after: a window shown off-screen is focused and invisible, and the
+  // next click goes to whatever is underneath it.
+  ensureOnScreen(window)
   if (process.platform === 'win32') {
     window.setAlwaysOnTop(true)
     window.show()

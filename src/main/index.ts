@@ -6,6 +6,7 @@ import {
   nativeImage,
   nativeTheme,
   Notification,
+  screen,
   shell,
   Tray
 } from 'electron'
@@ -13,7 +14,7 @@ import { join } from 'path'
 import icon from '../../resources/icon-dark.png?asset'
 import { registerIpcHandlers } from './ipc/handlers'
 import { keepsRunningForBrowser, startBridge } from './browserBridge'
-import { acceptedLink, bringForward, linkFromArgs, offerLink } from './openLinks'
+import { acceptedLink, bringForward, ensureOnScreen, linkFromArgs, offerLink } from './openLinks'
 import {
   loadSettings,
   loadThemeSource,
@@ -145,7 +146,9 @@ function createWindow(): void {
   )
 
   mainWindow.on('ready-to-show', () => {
-    if (!testKnobs.hideWindow) mainWindow?.show()
+    if (testKnobs.hideWindow || !mainWindow) return
+    ensureOnScreen(mainWindow)
+    mainWindow.show()
   })
 
   mainWindow.on('session-end', () => {
@@ -260,6 +263,19 @@ app.whenReady().then(async () => {
   })
 
   createWindow()
+
+  // A monitor unplugged, put to sleep, or rearranged can leave the window at a place that is no
+  // longer on any display. Catching it as it happens means the window is already somewhere
+  // visible by the time anyone goes looking for it.
+  const keepVisible = (): void => {
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+      ensureOnScreen(mainWindow)
+    }
+  }
+  screen.on('display-removed', keepVisible)
+  screen.on('display-added', keepVisible)
+  screen.on('display-metrics-changed', keepVisible)
+
   if (testKnobs.hideWindow) app.dock?.hide()
   startUpdater(() => mainWindow, (await loadSettings()).autoUpdate !== false)
 
