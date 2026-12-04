@@ -51,3 +51,47 @@
     ${endIf}
   FunctionEnd
 !macroend
+
+# Replaces electron-builder's "is the app running?" check (_CHECK_APP_RUNNING in
+# allowOnlyOneInstallerInstance.nsh), which this installer inserts here instead when the macro is
+# defined.
+#
+# Its own check doesn't ask for Plexo by name. Where PowerShell is available it asks WMI for every
+# running process and treats a hit as Plexo if the process's path merely STARTS WITH $INSTDIR:
+#
+#   Get-CimInstance Win32_Process | ? { $_.Path -and $_.Path.StartsWith('$INSTDIR', ...) }
+#
+# A prefix match against an install folder is not the same question as "is plexo.exe running", and
+# when it answers yes wrongly there is no way out: killing plexo.exe changes nothing, Retry asks
+# the same broken question, and the installer can never proceed. Seen in the wild with no plexo.exe
+# running at all - tasklist clean before and after a forced kill - and the install blocked anyway.
+#
+# This asks the question that was meant: is there a process called plexo.exe? tasklist answers it
+# without WMI. If the app is found it is closed; if the check itself cannot run, that counts as not
+# running, so a broken check can never again wedge the installer shut.
+!macro customCheckAppRunning
+  DetailPrint "Checking whether ${PRODUCT_NAME} is running..."
+  StrCpy $R1 0
+  ${Do}
+    nsExec::Exec `"$SYSDIR\cmd.exe" /C tasklist /FI "IMAGENAME eq ${APP_EXECUTABLE_FILENAME}" /NH | "$SYSDIR\findstr.exe" /I /C:"${APP_EXECUTABLE_FILENAME}"`
+    Pop $R0
+    # findstr: 0 found, 1 not found. nsExec pops "error" if it could not run at all - not a reason
+    # to hold the install up, so anything but a clean 0 means carry on.
+    ${If} $R0 != 0
+      ${ExitDo}
+    ${EndIf}
+
+    IntOp $R1 $R1 + 1
+    ${If} $R1 > 3
+      # Still there after three forced attempts: it is running as another user, or elevated.
+      MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDOK IDOK +2
+      Quit
+      StrCpy $R1 0
+    ${EndIf}
+
+    DetailPrint "$(appClosing)"
+    nsExec::Exec `"$SYSDIR\taskkill.exe" /F /T /IM "${APP_EXECUTABLE_FILENAME}"`
+    Pop $R0
+    Sleep 1500
+  ${Loop}
+!macroend
