@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { accountedMs, record, takeReport, timed } from '../src/main/mainThreadWork'
+import { accountedMs, record, recordWaiting, takeReport, timed } from '../src/main/mainThreadWork'
 
 // P. Measuring what holds the one thread the download and the window share. The report has to
 // name the worst work first and clear itself, so each heartbeat describes its own stretch of
@@ -52,6 +52,24 @@ test.describe('what held the main thread', () => {
     })
     expect(answer).toBe(1999999000000)
     expect(accountedMs()).toBeGreaterThan(0)
+  })
+
+  test('waiting is reported but never counted as work that held the thread', () => {
+    record('ui diff', 200)
+    recordWaiting('disk read', 9000)
+    // Nine seconds at a disk explains none of the thread's lateness: it was free throughout.
+    expect(accountedMs()).toBe(200)
+    const report = takeReport()
+    expect(report).toContain('disk read 9.0s')
+    expect(report).toContain('ui diff 0.2s')
+    // Work that blocks comes first, whatever the waiting adds up to.
+    expect(report!.indexOf('ui diff')).toBeLessThan(report!.indexOf('disk read'))
+  })
+
+  test('waiting clears with the rest, so each heartbeat stands alone', () => {
+    recordWaiting('disk read', 500)
+    expect(takeReport()).toContain('disk read')
+    expect(takeReport()).toBeNull()
   })
 
   test('work that throws is still measured, so a failure cannot hide its cost', () => {

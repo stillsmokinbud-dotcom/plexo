@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { recordWaiting } from '../../mainThreadWork'
 import type WebTorrent from 'webtorrent'
 import type { ClientOptions, Store, StoreOptions } from 'webtorrent'
 import { testKnobs } from '../../testKnobs'
@@ -74,10 +75,34 @@ export async function storeNamed(
     }
 
     put(index: number, buf: Uint8Array, cb?: (error?: Error | null) => void): void {
+      const started = performance.now()
       super.put(index, buf, (error) => {
+        // Waiting, not holding: a read or write that takes its time doesn't stop the thread
+        // doing something else meanwhile. Measured all the same, because a drive that cannot
+        // keep up looks from the window exactly like an app that has stopped answering, and the
+        // two want opposite fixes.
+        recordWaiting('disk write', performance.now() - started)
         if (!error) for (const target of this.chunkMap[index] ?? []) onWritten(target.file.path)
         cb?.(error)
       })
+    }
+
+    get(
+      index: number,
+      options?: unknown,
+      cb?: (error: Error | null, buf?: Uint8Array) => void
+    ): void {
+      const done = (typeof options === 'function' ? options : cb) as (
+        error: Error | null,
+        buf?: Uint8Array
+      ) => void
+      const started = performance.now()
+      const finish = (error: Error | null, buf?: Uint8Array): void => {
+        recordWaiting('disk read', performance.now() - started)
+        done?.(error, buf)
+      }
+      if (typeof options === 'function') super.get(index, finish)
+      else super.get(index, options, finish)
     }
   }
 }

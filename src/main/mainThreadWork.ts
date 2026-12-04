@@ -15,17 +15,31 @@ interface Tally {
 }
 
 const tallies = new Map<string, Tally>()
+// Kept apart from the work that blocks. Waiting on a disk doesn't stop the thread doing
+// something else, so counting it as work the thread was held by would explain lateness that it
+// did not cause — and send the next fix at the wrong thing.
+const waits = new Map<string, Tally>()
 
 /** Work taking less than this isn't worth a line of its own in the report. */
 const WORTH_REPORTING_MS = 50
 
-/** Notes that `label` held the thread for `ms`. */
-export function record(label: string, ms: number): void {
-  const tally = tallies.get(label) ?? { ms: 0, calls: 0, worst: 0 }
+function add(into: Map<string, Tally>, label: string, ms: number): void {
+  const tally = into.get(label) ?? { ms: 0, calls: 0, worst: 0 }
   tally.ms += ms
   tally.calls += 1
   tally.worst = Math.max(tally.worst, ms)
-  tallies.set(label, tally)
+  into.set(label, tally)
+}
+
+/** Notes that `label` held the thread for `ms`. */
+export function record(label: string, ms: number): void {
+  add(tallies, label, ms)
+}
+
+/** Notes `ms` spent waiting on something else — a disk, a socket — which the thread was free to
+ * do other work during. Reported, but never counted as work that held it. */
+export function recordWaiting(label: string, ms: number): void {
+  add(waits, label, ms)
 }
 
 /** Runs `work`, noting how long the thread spent in it. For work that blocks: an async function
@@ -43,15 +57,18 @@ export function timed<T>(label: string, work: () => T): T {
 /** What has been measured since the last time this was called, worst first, and clears it.
  * Returns null when nothing measured reached WORTH_REPORTING_MS. */
 export function takeReport(): string | null {
-  const lines = [...tallies.entries()]
-    .filter(([, tally]) => tally.ms >= WORTH_REPORTING_MS)
-    .sort((a, b) => b[1].ms - a[1].ms)
-    .map(
-      ([label, tally]) =>
-        `${label} ${(tally.ms / 1000).toFixed(1)}s in ${tally.calls}` +
-        (tally.calls > 1 ? ` (worst ${Math.round(tally.worst)}ms)` : '')
-    )
+  const describe = (entries: Map<string, Tally>): string[] =>
+    [...entries.entries()]
+      .filter(([, tally]) => tally.ms >= WORTH_REPORTING_MS)
+      .sort((a, b) => b[1].ms - a[1].ms)
+      .map(
+        ([label, tally]) =>
+          `${label} ${(tally.ms / 1000).toFixed(1)}s in ${tally.calls}` +
+          (tally.calls > 1 ? ` (worst ${Math.round(tally.worst)}ms)` : '')
+      )
+  const lines = [...describe(tallies), ...describe(waits)]
   tallies.clear()
+  waits.clear()
   return lines.length > 0 ? lines.join(' · ') : null
 }
 

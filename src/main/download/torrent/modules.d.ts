@@ -141,6 +141,9 @@ declare module 'fs-chunk-store' {
     /** By piece: the stretches of the torrent's files it covers. */
     chunkMap: { file: { path: string } }[][]
     put(index: number, buf: Uint8Array, cb?: (error?: Error | null) => void): void
+    /** Reads a piece back. The options argument is optional, so the callback may come second. */
+    get(index: number, cb: (error: Error | null, buf?: Uint8Array) => void): void
+    get(index: number, options: unknown, cb: (error: Error | null, buf?: Uint8Array) => void): void
   }
 }
 
