@@ -31,6 +31,13 @@ jobs:
       - name: Typecheck
         run: npm run typecheck:node && npm run typecheck:web
 
+      # The app's own updater compares versions, so every build needs a higher one than the last
+      # or it can never see that anything is new. package.json stays at 1.0.0 in git: this only
+      # stamps the build. Run numbers only go up, so builds stay in order.
+      - name: Stamp this build's version
+        shell: bash
+        run: npm version "1.0.${GITHUB_RUN_NUMBER}" --no-git-tag-version --allow-same-version
+
       - name: Build app
         run: npm run build:app
 
@@ -44,9 +51,17 @@ jobs:
           path: dist/*.exe
           if-no-files-found: error
 
-      # One moving "latest" release holding the newest installer, so a script can always fetch
-      # it from the same address. Only from the branch being worked on, so a build from anywhere
-      # else can't quietly become what everyone installs.
+      # One moving "latest" release holding the newest installer, so a script can always fetch it
+      # from the same address. Only from the branch being worked on, so a build from anywhere else
+      # can't quietly become what everyone installs.
+      #
+      # latest.yml is what makes the app's own updater work (electron-updater reads it from the
+      # newest release, compares its version against the running one, and offers the installer it
+      # names). Without it the updater has nothing to read and silently never finds an update,
+      # which is how it sat dead while every update was done by hand.
+      #
+      # The installer goes up under its real versioned name, because that is the name latest.yml
+      # points at, and again as plexo-setup.exe so a script has one address that never changes.
       - name: Publish as the latest build
         if: github.ref == 'refs/heads/multi-network-webseeds'
         shell: bash
@@ -54,10 +69,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          installer=$(ls dist/*.exe | head -1)
+          installer=$(ls dist/*-setup.exe | head -1)
+          test -f dist/latest.yml || { echo "no latest.yml: the updater would find nothing"; exit 1; }
+          cp "$installer" dist/plexo-setup.exe
+          assets=("$installer" dist/latest.yml dist/plexo-setup.exe)
+          # electron-updater uses the blockmap to fetch only the changed parts of an update; it
+          # falls back to the whole file when there isn't one, so a missing blockmap is not fatal.
+          [ -f "$installer.blockmap" ] && assets+=("$installer.blockmap")
           gh release delete latest --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
-          gh release create latest "$installer#plexo-setup.exe" \
+          gh release create latest "${assets[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Latest build" \
-            --notes "Built from ${GITHUB_SHA:0:7} on $(date -u '+%Y-%m-%d %H:%M UTC')."
+            --notes "Version $(node -p 'require("./package.json").version'), built from ${GITHUB_SHA:0:7} on $(date -u '+%Y-%m-%d %H:%M UTC')."

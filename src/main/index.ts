@@ -44,7 +44,8 @@ let downloadManager: DownloadManager | null = null
 let quitAfterSuspending = false
 let tray: Tray | null = null
 let isQuitting = false
-let hasShownTrayNotification = false
+/** Reasons Plexo has already explained for staying open after its window closed. */
+const toldWhyStillRunning = new Set<string>()
 
 function ensureTray(): Tray {
   if (tray && !tray.isDestroyed()) return tray
@@ -158,26 +159,38 @@ function createWindow(): void {
     isQuitting = true
   })
 
+  /** Closing the window can leave Plexo running, and a window that vanishes while the app lives
+   * on is a surprise worth naming. Said once per reason per run: twice over is nagging, never is
+   * worse. Never was the case for the browser extension, which keeps Plexo open with nothing on
+   * screen to say so — the app looks closed, Windows disagrees, and the next installer refuses to
+   * run because plexo.exe is still there. Each message says how to actually quit. */
   mainWindow.on('close', (event) => {
     if (isQuitting || process.platform === 'darwin') return
 
     const activeCount = downloadManager?.activeDownloadCount() ?? 0
     const runsForBrowser = keepsRunningForBrowser()
+    if (activeCount === 0 && !runsForBrowser) return
 
-    if (activeCount > 0 || runsForBrowser) {
-      event.preventDefault()
-      mainWindow?.hide()
-      ensureTray()
-      if (!hasShownTrayNotification && activeCount > 0) {
-        hasShownTrayNotification = true
-        if (!testKnobs.userDataDir && Notification.isSupported()) {
-          new Notification({
-            title: 'Plexo is still downloading',
-            body: 'Downloads will continue in the background. Open Plexo again, or use its tray icon, to quit.'
-          }).show()
-        }
-      }
-    }
+    event.preventDefault()
+    mainWindow?.hide()
+    ensureTray()
+
+    const downloading = activeCount > 0
+    const reason = downloading ? 'downloading' : 'browser'
+    if (toldWhyStillRunning.has(reason)) return
+    if (testKnobs.userDataDir || !Notification.isSupported()) return
+    toldWhyStillRunning.add(reason)
+    new Notification(
+      downloading
+        ? {
+            title: 'Plexo is still running',
+            body: 'Your downloads carry on in the background. To quit, right-click Plexo’s tray icon and choose Quit Plexo.'
+          }
+        : {
+            title: 'Plexo is still running',
+            body: 'It stays open to catch downloads from your browser. To quit, right-click Plexo’s tray icon and choose Quit Plexo.'
+          }
+    ).show()
   })
 
   mainWindow.on('closed', () => {
