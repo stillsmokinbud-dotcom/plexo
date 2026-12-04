@@ -52,6 +52,11 @@ const ABSENT_SWEEP_MS = 10_000
  * be a different file from the one the torrent describes. One or two can fail for ordinary
  * reasons; several in the same file, never. */
 const BAD_PIECES_BEFORE_SKIP = 4
+/** Times one piece may arrive and fail its hash before the file it belongs to is taken to be a
+ * different file too. A file replaced on the server can have exactly one piece that never
+ * matches — its last, shared with padding — and one piece can never reach the count above, so
+ * without this the same piece is fetched, hashed and thrown away for the life of the download. */
+const RETRIES_BEFORE_BAD_PIECE = 20
 /** The tick's own period, so lateness can be measured against it (see logHeartbeat). */
 const TICK_PERIOD_MS = 500
 // A network that has dialled this many peers with none answering, for this long, while another
@@ -142,6 +147,8 @@ export class TorrentTransfer implements Transfer {
   private absentSweep: NodeJS.Timeout | null = null
   /** Pieces that arrived whole and failed their hash, by the file they belong to. */
   private badPieces = new Map<number, Set<number>>()
+  /** How many times each piece has arrived whole and failed its hash. */
+  private pieceFailures = new Map<number, number>()
   /** When the run last wrote down where each network stands (see logHeartbeat). */
   private loggedAt = 0
   /** When the last tick ran, and the worst lateness seen since the last heartbeat. */
@@ -263,6 +270,7 @@ export class TorrentTransfer implements Transfer {
     this.absentFileSeeds.clear()
     this.skippedAbsent.clear()
     this.badPieces.clear()
+    this.pieceFailures.clear()
     if (this.absentSweep) clearTimeout(this.absentSweep)
     this.absentSweep = null
     this.dialledOut.clear()
@@ -338,6 +346,7 @@ export class TorrentTransfer implements Transfer {
       this.absentFileSeeds.clear()
       this.skippedAbsent.clear()
       this.badPieces.clear()
+      this.pieceFailures.clear()
       if (this.absentSweep) clearTimeout(this.absentSweep)
       this.absentSweep = null
       this.ended = null
@@ -505,11 +514,16 @@ export class TorrentTransfer implements Transfer {
    * that keeps failing is left out like one no seed has.
    *
    * A piece can also fail for an ordinary reason: a peer sending rubbish, a flipped bit. One or
-   * two are not evidence, which is why it takes several distinct pieces of the same file. */
+   * two are not evidence, which is why it takes several distinct pieces of the same file — or
+   * one piece that has failed so many times over that no sender explains it. A file can own a
+   * single piece that never matches, and counting only distinct pieces would refetch it for
+   * ever. */
   private onWarning(torrent: Torrent, warning: unknown): void {
     const failed = /^Piece (\d+) failed verification$/.exec(message(warning))
     if (!failed) return
     const index = Number(failed[1])
+    const attempts = (this.pieceFailures.get(index) ?? 0) + 1
+    this.pieceFailures.set(index, attempts)
     const start = index * torrent.pieceLength
     const end = start + torrent.pieceLength - 1
     for (const [fileIndex, file] of torrent.files.entries()) {
@@ -518,13 +532,18 @@ export class TorrentTransfer implements Transfer {
       const failures = this.badPieces.get(fileIndex) ?? new Set<number>()
       failures.add(index)
       this.badPieces.set(fileIndex, failures)
-      if (failures.size === 1) {
+      if (failures.size === 1 && attempts === 1) {
         logWebSeed(`piece ${index} of "${file.path}" arrived but did not match the torrent`)
       }
-      if (failures.size < BAD_PIECES_BEFORE_SKIP) continue
+      const spread = failures.size >= BAD_PIECES_BEFORE_SKIP
+      const stuck = attempts >= RETRIES_BEFORE_BAD_PIECE
+      if (!spread && !stuck) continue
       logWebSeed(
-        `${failures.size} pieces of "${file.path}" arrived and none matched — what the server ` +
-          `holds under that name is not what this torrent describes; leaving it out`
+        spread
+          ? `${failures.size} pieces of "${file.path}" arrived and none matched — what the ` +
+              `server holds under that name is not what this torrent describes; leaving it out`
+          : `piece ${index} of "${file.path}" has arrived and failed its hash ${attempts} ` +
+              `times — it cannot be built from what the server serves; leaving the file out`
       )
       this.skippedAbsent.add(fileIndex)
       this.sweepAbsent()

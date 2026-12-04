@@ -1,0 +1,56 @@
+import { expect, test } from '@playwright/test'
+import { isPaddingFile, wantedPieces } from '../src/main/download/torrent/files'
+
+const PIECE = 1024
+
+/** A torrent laid out the way archive.org's are: each real file padded up to a piece boundary. */
+const torrent = [
+  { path: 'game-a.zip', length: PIECE + 100 },
+  { path: '.____padding_file/0', length: PIECE - 100 },
+  { path: 'game-b.zip', length: PIECE + 300 },
+  { path: '.____padding_file/1', length: PIECE - 300 },
+  { path: 'notes_meta.sqlite', length: 200 }
+]
+
+test.describe('isPaddingFile', () => {
+  test('knows the conventional padding names', () => {
+    expect(isPaddingFile('.____padding_file/135')).toBe(true)
+    expect(isPaddingFile('.pad/512')).toBe(true)
+    expect(isPaddingFile('folder/.____padding_file/7')).toBe(true)
+    expect(isPaddingFile('folder\\.____padding_file\\7')).toBe(true)
+  })
+
+  test('leaves real files alone', () => {
+    expect(isPaddingFile('game-a.zip')).toBe(false)
+    expect(isPaddingFile('my .pad notes.txt')).toBe(false)
+    expect(isPaddingFile('padding_file/1')).toBe(false)
+  })
+})
+
+test.describe('wantedPieces', () => {
+  test('fetches a chosen file whole, padding and all', () => {
+    const wanted = wantedPieces(torrent, PIECE, new Set([0, 1]))
+    // game-a.zip spans pieces 0-1; its padding shares piece 1 and rides along.
+    expect(wanted.slice(0, 2)).toEqual([true, true])
+  })
+
+  test('does not keep a dropped file’s edge piece wanted through its padding', () => {
+    // game-b.zip is left out — it is not what the server serves any more — but its padding is
+    // still chosen, exactly as a torrent client leaves it. Before this fix the padding kept
+    // game-b's last piece wanted, and that piece can only be built from game-b's own bytes, so
+    // it was refetched and failed its hash for ever.
+    const chosen = new Set([0, 1, 3, 4])
+    const wanted = wantedPieces(torrent, PIECE, chosen)
+    const paddingOnly = Math.floor((torrent[0].length + torrent[1].length + torrent[2].length) / PIECE)
+    expect(wanted[paddingOnly]).toBe(false)
+  })
+
+  test('still wants a piece a padding block shares with a chosen real file', () => {
+    const wanted = wantedPieces(torrent, PIECE, new Set([2, 3]))
+    expect(wanted.some(Boolean)).toBe(true)
+  })
+
+  test('wants nothing when every chosen file is padding', () => {
+    expect(wantedPieces(torrent, PIECE, new Set([1, 3])).some(Boolean)).toBe(false)
+  })
+})
