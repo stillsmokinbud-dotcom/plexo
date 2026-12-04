@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
-import { isPaddingFile, wantedPieces } from '../src/main/download/torrent/files'
+import { wantedPieces } from '../src/main/download/torrent/files'
+import { isArchiveSidecar, isJunkFile, isPaddingFile, junkFiles } from '../src/shared/torrentJunk'
 
 const PIECE = 1024
 
@@ -41,7 +42,9 @@ test.describe('wantedPieces', () => {
     // it was refetched and failed its hash for ever.
     const chosen = new Set([0, 1, 3, 4])
     const wanted = wantedPieces(torrent, PIECE, chosen)
-    const paddingOnly = Math.floor((torrent[0].length + torrent[1].length + torrent[2].length) / PIECE)
+    const paddingOnly = Math.floor(
+      (torrent[0].length + torrent[1].length + torrent[2].length) / PIECE
+    )
     expect(wanted[paddingOnly]).toBe(false)
   })
 
@@ -52,5 +55,44 @@ test.describe('wantedPieces', () => {
 
   test('wants nothing when every chosen file is padding', () => {
     expect(wantedPieces(torrent, PIECE, new Set([1, 3])).some(Boolean)).toBe(false)
+  })
+})
+
+test.describe('junk files a torrent starts with unticked', () => {
+  test('archive.org housekeeping is junk', () => {
+    for (const name of [
+      'legend-of-heroes-trails_meta.sqlite',
+      'legend-of-heroes-trails_meta.xml',
+      'legend-of-heroes-trails_files.xml',
+      'legend-of-heroes-trails_reviews.xml',
+      'legend-of-heroes-trails_archive.torrent',
+      '__ia_thumb.jpg',
+      'folder/some-item_meta.sqlite'
+    ]) {
+      expect(isArchiveSidecar(name), name).toBe(true)
+    }
+  })
+
+  test('real files are not junk', () => {
+    for (const name of [
+      'Moero Crystal H (Japan) [T-En by Moero Fan Localization v2.0.1803] [n].zip',
+      'my_meta.sqlite.zip',
+      'notes.xml',
+      'game.torrent.zip'
+    ]) {
+      expect(isJunkFile(name), name).toBe(false)
+    }
+  })
+
+  test('picks out the filler and the housekeeping, and nothing else', () => {
+    expect(
+      junkFiles([
+        { path: 'game-a.zip' },
+        { path: '.____padding_file/0' },
+        { path: 'game-b.zip' },
+        { path: 'item_meta.sqlite' },
+        { path: '__ia_thumb.jpg' }
+      ])
+    ).toEqual([1, 3, 4])
   })
 })

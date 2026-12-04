@@ -1,4 +1,5 @@
 import type { ProbeResult, UsenetServer } from '@shared/types'
+import { junkFiles } from '@shared/torrentJunk'
 import { cn } from 'cn'
 import {
   AlertTriangle,
@@ -149,7 +150,8 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
   const [startError, setStartError] = useState<string | null>(null)
   const [fileNameOverride, setFileNameOverride] = useState<string | null>(null)
   // A torrent's files left out, by index: every file is downloaded unless unticked.
-  const [skippedFiles, setSkippedFiles] = useState<number[]>([])
+  // null until the user ticks something themselves; the default comes from the torrent.
+  const [skippedFiles, setSkippedFiles] = useState<number[] | null>(null)
   // For this download only: the next one starts on Auto again.
   const [streamsChoice, setStreamsChoice] = useState<StreamsChoice>('auto')
   // The news server, for an NZB: undefined until it has been asked for, null when there's none.
@@ -178,7 +180,7 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setProbe({ status: 'idle' })
       setFileNameOverride(null)
-      setSkippedFiles([])
+      setSkippedFiles(null)
       return
     }
 
@@ -187,7 +189,7 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
     const given = stacked.find((link) => link.id === shown)
     if (given && given.url !== trimmed) dropLink(given.id, false)
     setFileNameOverride(null)
-    setSkippedFiles([])
+    setSkippedFiles(null)
     if (given?.url === trimmed && given.probe) {
       setProbe({ status: 'ready', result: given.probe })
       return
@@ -225,6 +227,12 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
   const torrent = ready?.kind === 'torrent' ? ready.torrent : null
   const nzb = ready?.kind === 'nzb' ? ready.nzb : null
 
+  // A torrent arrives with its filler and the uploader's housekeeping already unticked. They
+  // are no use to anyone, and archive.org rewrites its own after the torrent is made, so a
+  // download that includes them can sit at 99% for ever on a piece that can no longer be
+  // built. Unticked, not hidden: the list still shows them, and they can be ticked back on.
+  const skipped = skippedFiles ?? (torrent ? junkFiles(torrent.files) : [])
+
   // Asked for once an NZB turns up: no other download needs it.
   const wantsServer = nzb !== null && server === undefined
   useEffect(() => {
@@ -235,7 +243,7 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
       .catch(() => setServer(null))
   }, [wantsServer])
   const chosenFiles = torrent
-    ? torrent.files.flatMap((_, index) => (skippedFiles.includes(index) ? [] : [index]))
+    ? torrent.files.flatMap((_, index) => (skipped.includes(index) ? [] : [index]))
     : []
   // What will be downloaded: a torrent's chosen files, or the whole file.
   const sizeToFetch = torrent
@@ -435,7 +443,7 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
               ...common,
               kind: 'torrent',
               infoHash: probe.result.torrent.infoHash,
-              selectedFiles: skippedFiles.length > 0 ? chosenFiles : undefined
+              selectedFiles: skipped.length > 0 ? chosenFiles : undefined
             }
           : probe.result.kind === 'nzb'
             ? { ...common, kind: 'nzb', nzbHash: probe.result.nzb.hash }
@@ -719,11 +727,7 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
         )}
 
         {torrent && (
-          <TorrentFileList
-            files={torrent.files}
-            skipped={skippedFiles}
-            onChange={setSkippedFiles}
-          />
+          <TorrentFileList files={torrent.files} skipped={skipped} onChange={setSkippedFiles} />
         )}
 
         {nzb && server !== undefined && (

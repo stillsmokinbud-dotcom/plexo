@@ -1,3 +1,5 @@
+import { isPaddingFile } from '../../../shared/torrentJunk'
+
 // Choosing which of a torrent's files to download. Pure.
 
 /**
@@ -16,14 +18,6 @@ export function chosenFiles(
   if (chosen.size === 0) throw new Error('Choose at least one file to download')
   return chosen.size === count ? null : chosen
 }
-
-/**
- * BEP47 padding: filler inserted so each real file starts on a piece boundary. It holds nothing
- * anyone asked for, and it is the only file in no piece of its own — every piece it touches it
- * shares with a real neighbour.
- */
-const PADDING_PATH = /(^|[/\\])\.(pad|_+padding_file)([/\\]|$)/i
-export const isPaddingFile = (path: string): boolean => PADDING_PATH.test(path)
 
 /** The first and last piece each file has bytes in; null for an empty file, which has none. */
 function fileSpans(
