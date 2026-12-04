@@ -17,9 +17,18 @@ export const DEFAULT_MAX_BLOCK_BYTES = 8 * MIB
  * megabyte the round trips cost more than splitting the file saves. */
 export const MIN_BLOCK_BYTES = MIB
 
-/** Streams each network starts with, as download managers do (IDM, XDM: 8). From there it
- * doubles once they are all receiving (see concurrency.ts). */
-export const START_STREAMS_PER_NETWORK = 8
+/** Streams each network starts with. From there it doubles once they are all receiving (see
+ * concurrency.ts).
+ *
+ * 16 rather than the 8 that IDM and XDM start at, because doubling needs every stream of a network
+ * to have received something, and a host that caps how many it serves one address leaves the extra
+ * ones unanswered rather than refusing them outright. Those count against growth until they time
+ * out into refusals, which then lower the ceiling — so a download creeps toward the host's real
+ * limit instead of finding it, and can sit at the starting count for its whole life while the link
+ * is barely used. Starting at half the maximum finds that limit in one step. Nothing is risked by
+ * aiming high: a host that wants fewer says so and the ceiling comes down to what it serves, and a
+ * disk that can't keep up caps it regardless. */
+export const START_STREAMS_PER_NETWORK = 16
 
 /** The most streams a network can grow to (IDM's limit). Enough for a far server, where TCP holds
  * each connection to a megabyte or so a second; a server that wants fewer says so by refusing. */

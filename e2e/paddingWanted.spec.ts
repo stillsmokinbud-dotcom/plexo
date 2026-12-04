@@ -1,6 +1,12 @@
 import { expect, test } from '@playwright/test'
 import { wantedPieces } from '../src/main/download/torrent/files'
-import { isArchiveSidecar, isJunkFile, isPaddingFile, junkFiles } from '../src/shared/torrentJunk'
+import {
+  isArchiveSidecar,
+  isJunkFile,
+  isJunkLink,
+  isPaddingFile,
+  junkFiles
+} from '../src/shared/torrentJunk'
 
 const PIECE = 1024
 
@@ -94,5 +100,39 @@ test.describe('junk files a torrent starts with unticked', () => {
         { path: '__ia_thumb.jpg' }
       ])
     ).toEqual([1, 3, 4])
+  })
+})
+
+test.describe('archive.org housekeeping in a pasted batch', () => {
+  const links = [
+    'https://archive.org/download/XBOX_360_2/XBOX_360_2_files.xml',
+    'https://archive.org/download/XBOX_360_2/XBOX_360_2_meta.sqlite',
+    'https://archive.org/download/XBOX_360_2/XBOX_360_2_meta.xml',
+    'https://archive.org/download/XBOX_360_2/XBOX_360_2_reviews.xml',
+    'https://archive.org/download/XBOX_360_2/__ia_thumb.jpg',
+    'https://archive.org/download/XBOX_360_2/xbox360_thumb.jpg'
+  ]
+
+  test('every one of them is left out of a batch', () => {
+    for (const link of links) expect(isJunkLink(link), link).toBe(true)
+  })
+
+  test('the games in the same listing are kept', () => {
+    for (const link of [
+      'https://archive.org/download/XBOX_360_2/Halo%203%20%28USA%29.zip',
+      'https://archive.org/download/XBOX_360_2/xbox360.jpg',
+      'https://archive.org/download/XBOX_360_2/some_meta.sqlite.zip',
+      'magnet:?xt=urn:btih:abc'
+    ]) {
+      expect(isJunkLink(link), link).toBe(false)
+    }
+  })
+
+  test('a link with an escaped name is judged by the real name', () => {
+    expect(isJunkLink('https://archive.org/download/X/My%20Item_meta.xml')).toBe(true)
+  })
+
+  test('something that is not a URL is kept, to fail loudly rather than vanish', () => {
+    expect(isJunkLink('not a url at all')).toBe(false)
   })
 })

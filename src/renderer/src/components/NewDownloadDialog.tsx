@@ -1,5 +1,5 @@
 import type { ProbeResult, UsenetServer } from '@shared/types'
-import { junkFiles } from '@shared/torrentJunk'
+import { isJunkLink, junkFiles } from '@shared/torrentJunk'
 import { cn } from 'cn'
 import {
   AlertTriangle,
@@ -137,6 +137,8 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
   // request per link before anything has started, and the list is usually long.
   const [batch, setBatch] = useState<string[] | null>(null)
   const [batchDone, setBatchDone] = useState(0)
+  /** How many pasted links were the host's housekeeping and were left out. */
+  const [batchSkipped, setBatchSkipped] = useState(0)
   const [batchFailed, setBatchFailed] = useState<{ url: string; why: string }[]>([])
   const [probe, setProbe] = useState<ProbeState>({ status: 'idle' })
   // Tracks deselections rather than selections, so a newly-detected interface starts selected.
@@ -414,6 +416,7 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
     // their reason, so the list can be put right and pasted again.
     if (failed.length === 0) {
       setBatch(null)
+      setBatchSkipped(0)
       useAppStore.setState({ view: { name: 'list' } })
       onDone()
     }
@@ -546,7 +549,15 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
                 if (lines.length < 2) return
                 event.preventDefault()
                 setUrl('')
-                setBatch(lines)
+                // A pasted listing carries the host's housekeeping along with the files. In a
+                // torrent those can be unticked in the file list; a batch has no file list, so
+                // they would each simply start, and they are the ones that strand a batch short
+                // of finished. Dropped here instead, and said out loud rather than silently —
+                // and never all of them, in case a paste is nothing but these on purpose.
+                const wanted = lines.filter((link) => !isJunkLink(link))
+                const kept = wanted.length > 0 ? wanted : lines
+                setBatchSkipped(lines.length - kept.length)
+                setBatch(kept)
                 setBatchDone(0)
                 setBatchFailed([])
               }}
@@ -594,6 +605,8 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
             <div className="flex items-center gap-2">
               <span className="text-[13px] font-medium text-foreground">
                 {batch.length} links pasted
+                {batchSkipped > 0 &&
+                  `, ${batchSkipped} skipped: ${batchSkipped === 1 ? 'it is' : 'they are'} the site’s own metadata, not ${batchSkipped === 1 ? 'a file' : 'files'} you asked for`}
               </span>
               {starting && (
                 <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
@@ -605,6 +618,7 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
                 disabled={starting}
                 onClick={() => {
                   setBatch(null)
+                  setBatchSkipped(0)
                   setBatchFailed([])
                   linkInput.current?.focus()
                 }}
