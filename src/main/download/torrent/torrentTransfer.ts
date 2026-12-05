@@ -21,6 +21,7 @@ import { bitfieldOf, creditPiece, pickNetwork } from './peers'
 import { createWebSeed, isWebSeedKey, webSeedKey } from './webSeeds'
 import { logWebSeed } from './webSeedLog'
 import { accountedMs, takeReport, timed } from '../../mainThreadWork'
+import { DiskWatch, DISK_PATIENCE_MS, DISK_RECOVER_MS } from '../concurrency'
 
 const WEB_SEED_CONNECTIONS_PER_NETWORK_DEFAULT = WEB_SEED_CONNECTIONS_PER_NETWORK.default
 
@@ -57,6 +58,9 @@ const BAD_PIECES_BEFORE_SKIP = 4
  * matches — its last, shared with padding — and one piece can never reach the count above, so
  * without this the same piece is fetched, hashed and thrown away for the life of the download. */
 const RETRIES_BEFORE_BAD_PIECE = 20
+/** Connections a network keeps while the disk is behind. One per web seed address is enough to
+ * keep the download moving at whatever the drive can actually absorb. */
+const SLOTS_WHEN_DISK_BEHIND = 1
 /** The tick's own period, so lateness can be measured against it (see logHeartbeat). */
 const TICK_PERIOD_MS = 500
 // A network that has dialled this many peers with none answering, for this long, while another
@@ -131,6 +135,15 @@ export class TorrentTransfer implements Transfer {
   /** This run's web seeds, by webSeedKey (url+network+slot): set while one is being made, so it's
    * made once per slot. */
   private webSeeds = new Map<string, Wire | null>()
+  /** Whether the drive is taking what the download hands it, and how much it has not taken. A
+   * torrent had no such reading before: the brake existed but was wired only to plain downloads,
+   * so a torrent on a slow drive opened every connection it was allowed and kept them open while
+   * unwritten pieces piled up in memory until the process was killed. */
+  private readonly disk = new DiskWatch()
+  /** Writes handed to the disk that have not landed. Each holds a piece in memory. */
+  private writesOutstanding = 0
+  /** Connections a network may have now: the setting, or fewer while the disk is behind. */
+  private slotCap: number | null = null
   /** Consecutive failure count per webSeedKey slot, for exponential backoff. */
   private webSeedFailures = new Map<string, number>()
   /** Earliest time (ms) a failed slot may be retried, by webSeedKey. */
@@ -199,8 +212,56 @@ export class TorrentTransfer implements Transfer {
         this.host.scheduleUpdate()
       }
     }
+    this.noteDisk(now)
     this.logHeartbeat(now)
     this.host.reconcile()
+  }
+
+  /**
+   * Reads whether the drive is what holds the download back, and if it is, keeps fewer
+   * connections open until it catches up.
+   *
+   * Judged the same way a plain download judges it: of the connections feeding the disk, how many
+   * are holding bytes it has not taken. Fewer connections is the only lever that helps — the bytes
+   * already handed over still have to land, and more connections only deepen the pile.
+   */
+  private noteDisk(now: number): void {
+    const open = [...this.webSeeds.values()].filter((conn) => conn !== null).length
+    this.disk.sample(now, open, Math.min(this.writesOutstanding, open))
+    const setting = this.slotsWanted()
+    if (this.disk.lasted('behind', now) >= DISK_PATIENCE_MS) {
+      if (this.slotCap !== SLOTS_WHEN_DISK_BEHIND) {
+        this.slotCap = SLOTS_WHEN_DISK_BEHIND
+        logWebSeed(
+          `the drive is behind (${this.writesOutstanding} writes it hasn't taken); ` +
+            `holding each network to ${SLOTS_WHEN_DISK_BEHIND} connection per seed`
+        )
+        this.closeSurplusSeeds()
+      }
+    } else if (this.slotCap !== null && this.disk.lasted('keeping-up', now) >= DISK_RECOVER_MS) {
+      this.slotCap = null
+      logWebSeed(`the drive has caught up; letting each network back up to ${setting}`)
+    }
+  }
+
+  /** Connections a network may have per seed: the setting, less whatever the disk is asking for. */
+  private slotsWanted(): number {
+    return Math.max(
+      1,
+      this.host.webSeedConnectionsPerNetwork?.() ?? WEB_SEED_CONNECTIONS_PER_NETWORK_DEFAULT
+    )
+  }
+
+  /** Closes connections above the current cap, highest slot first, so the drive is given less to
+   * do without disturbing the slots that are working. */
+  private closeSurplusSeeds(): void {
+    const cap = this.slotCap
+    if (cap === null) return
+    for (const [key, conn] of [...this.webSeeds.entries()]) {
+      if (!conn || !isWebSeedKey(key)) continue
+      const slot = Number(key.slice(key.lastIndexOf(':') + 1))
+      if (Number.isFinite(slot) && slot >= cap) this.dropWebSeed(key)
+    }
   }
 
   /** Every so often, a line per network saying what it has and what it is doing. A download that
@@ -230,7 +291,10 @@ export class TorrentTransfer implements Transfer {
           (held === null ? '' : ` — ${held}`)
       )
     } else if (held !== null) {
-      logWebSeed(`main thread held by: ${held}`)
+      // Not "held by": the tick was on time, so nothing blocked the thread. These are the waits,
+      // and a long one means a slow disk or server, not a stuck app. Saying "held" cost an hour
+      // of looking for a freeze that was never there.
+      logWebSeed(`waiting on: ${held}`)
     }
     const open = new Map<string, number>()
     const waiting = new Map<string, number>()
@@ -303,8 +367,19 @@ export class TorrentTransfer implements Transfer {
     try {
       this.nameClient ??= await loadClientNamer()
       this.isPrivate ??= await isTorrentPrivate(this.torrentFile)
-      this.store ??= await storeNamed(basename(this.destination), this.paths, (path) =>
-        this.runtime.file.written.add(path)
+      this.store ??= await storeNamed(
+        basename(this.destination),
+        this.paths,
+        (path) => this.runtime.file.written.add(path),
+        {
+          began: () => {
+            this.writesOutstanding += 1
+          },
+          landed: () => {
+            this.writesOutstanding = Math.max(0, this.writesOutstanding - 1)
+            this.disk.landed(Date.now())
+          }
+        }
       )
       const client = await createClient({
         connect: (options) => this.connect(options),
@@ -440,10 +515,7 @@ export class TorrentTransfer implements Transfer {
     const torrent = this.torrent
     if (!torrent || torrent.destroyed) return
     const urls = (torrent.urlList ?? []).filter((url) => /^https?:\/\/.+/i.test(url))
-    const slots = Math.max(
-      1,
-      this.host.webSeedConnectionsPerNetwork?.() ?? WEB_SEED_CONNECTIONS_PER_NETWORK_DEFAULT
-    )
+    const slots = Math.min(this.slotsWanted(), this.slotCap ?? Number.POSITIVE_INFINITY)
     const now = Date.now()
     for (const network of this.usable()) {
       if (network.status !== 'on') continue
@@ -596,6 +668,16 @@ export class TorrentTransfer implements Transfer {
       return Math.min(asked, WEB_SEED_BUSY_RETRY_MAX_MS)
     }
     return WEB_SEED_BUSY_RETRY_MS
+  }
+
+  /** Closes a web seed because fewer are wanted, not because it failed. The entry goes first so
+   * the close handler doesn't count it against the slot or sit it out in a backoff: there is
+   * nothing wrong with this seed, and it should come straight back when the drive catches up. */
+  private dropWebSeed(key: string): void {
+    const conn = this.webSeeds.get(key)
+    if (!conn) return
+    this.webSeeds.delete(key)
+    conn.destroy()
   }
 
   /** Holds a slot shut for `delay`, then has it reconsidered. */

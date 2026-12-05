@@ -47,6 +47,23 @@ export async function isTorrentPrivate(torrentFile: Uint8Array): Promise<boolean
 }
 
 /**
+ * Told as each write is handed to the disk and as each one lands, so a caller can see how much it
+ * has given the disk that the disk has not taken yet.
+ *
+ * This is the only place that knows. A piece handed over waits in memory until its write finishes,
+ * and nothing refuses a new one meanwhile: on a drive slow enough, bytes arrive faster than they
+ * land and the pile is bounded only by how much the machine has. Seen on a drive taking 45 seconds
+ * for a single write, with 32 web seed connections feeding it — the process was killed roughly five
+ * minutes after each start, with no error, because there is no error to give.
+ */
+export interface WriteWatcher {
+  /** A write has been handed to the disk. */
+  began(): void
+  /** A write has landed. */
+  landed(): void
+}
+
+/**
  * webtorrent's own file store, writing each of the torrent's files where safeTorrentPaths says —
  * `paths`, in the torrent's order — rather than where the torrent names it: there a name Windows
  * can't save has one it can. The top entry (its folder, or its one file) goes under `name`: a
@@ -56,7 +73,8 @@ export async function isTorrentPrivate(torrentFile: Uint8Array): Promise<boolean
 export async function storeNamed(
   name: string,
   paths: readonly string[],
-  onWritten: (path: string) => void
+  onWritten: (path: string) => void,
+  writes?: WriteWatcher
 ): Promise<Store> {
   const { default: FsChunkStore } = await import('fs-chunk-store')
   return class extends FsChunkStore {
@@ -76,7 +94,9 @@ export async function storeNamed(
 
     put(index: number, buf: Uint8Array, cb?: (error?: Error | null) => void): void {
       const started = performance.now()
+      writes?.began()
       super.put(index, buf, (error) => {
+        writes?.landed()
         // Waiting, not holding: a read or write that takes its time doesn't stop the thread
         // doing something else meanwhile. Measured all the same, because a drive that cannot
         // keep up looks from the window exactly like an app that has stopped answering, and the
