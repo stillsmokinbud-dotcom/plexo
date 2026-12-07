@@ -1778,7 +1778,13 @@ export class DownloadManager {
     // Switched back on, then off again while the paused run wound down: it stays paused.
     if (byNetwork && !networks.some((network) => network.enabled)) return
 
-    if (this.runningCount() >= this.downloadsAtOnce || !this.scheduleAllowsDownloads()) {
+    // Downloads at once governs what the queue starts by itself, not what you ask for by hand.
+    // Pressing play is an explicit request, so it starts now even if that puts one more than the
+    // limit in flight; set the limit to 1 and the queue feeds you one at a time while you stay
+    // free to start another yourself. A resume that came from a network returning was nobody's
+    // request, so that one still waits its turn.
+    const mustWait = byNetwork && this.runningCount() >= this.downloadsAtOnce
+    if (mustWait || !this.scheduleAllowsDownloads()) {
       // Asked for by name, so it goes next.
       this.enqueue(runtime, true)
       runtime.state.error = undefined
