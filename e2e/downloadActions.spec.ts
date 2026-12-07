@@ -48,8 +48,9 @@ test.describe('what each state offers', () => {
     ])
   })
 
-  test('queued: it can also go first in line, or move up or down it', () => {
+  test('queued: play starts it now, and it can also go first in line or move up or down it', () => {
     expect(ids([download({ status: 'queued' })])).toEqual([
+      'resume',
       'pause',
       'next',
       'earlier',
@@ -182,7 +183,8 @@ test.describe('several selected', () => {
         .map((action) => [action.id, action.targets.map((target) => target.id)])
     )
     expect(found.pause).toEqual(['a', 'c'])
-    expect(found.resume).toEqual(['b'])
+    // The queued one takes both: play starts it now, pause takes it out of the queue.
+    expect(found.resume).toEqual(['b', 'c'])
     expect(found.next).toEqual(['c'])
     expect(found.cancel).toEqual(['a', 'b', 'c'])
     expect(found.remove).toEqual(['d'])
@@ -255,10 +257,11 @@ test.describe('the selection toolbar', () => {
       buttons: ['pause', 'cancel'],
       more: ['refreshLink', 'reveal', 'copy']
     })
-    // Start next, Move up and Move down go under More: Pause and Cancel stay the buttons.
+    // Waiting its turn, the button to want is play: Pause, Start next, Move up and Move down go
+    // under More, and Resume and Cancel are the buttons.
     expect(shown([download({ status: 'queued' })])).toEqual({
-      buttons: ['pause', 'cancel'],
-      more: ['next', 'earlier', 'later', 'refreshLink', 'reveal', 'copy']
+      buttons: ['resume', 'cancel'],
+      more: ['pause', 'next', 'earlier', 'later', 'refreshLink', 'reveal', 'copy']
     })
     expect(shown([download({ status: 'paused' })])).toEqual({
       buttons: ['resume', 'cancel'],

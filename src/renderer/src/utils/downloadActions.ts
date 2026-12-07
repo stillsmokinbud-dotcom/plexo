@@ -58,7 +58,8 @@ const appliesTo: Record<ActionId, (item: DownloadItem) => boolean> = {
     (item.status === 'downloading' || item.status === 'queued') &&
     // Repairing or unpacking runs to its end: it can only be cancelled.
     !(item.kind === 'nzb' && item.postProcess?.stage),
-  resume: (item) => !isFinished(item) && item.status === 'paused',
+  // Paused, or waiting its turn: either way it isn't running, and play starts it.
+  resume: (item) => !isFinished(item) && (item.status === 'paused' || item.status === 'queued'),
   // Waiting its turn, it can go first in line.
   next: (item) => !isFinished(item) && item.status === 'queued',
   earlier: (item) => !isFinished(item) && item.status === 'queued',
@@ -97,8 +98,8 @@ const SINGLE_ONLY: ReadonlySet<ActionId> = new Set([
  * Menus put a separator between groups. */
 export const ACTION_GROUPS: readonly (readonly ActionId[])[] = [
   [
-    'pause',
     'resume',
+    'pause',
     'next',
     'earlier',
     'later',
@@ -138,8 +139,8 @@ export function availableActions(items: DownloadItem[]): AvailableAction[][] {
  * That gives each state two sensible buttons: Pause and Cancel; Resume and Cancel; Retry and
  * Remove; Open and Show in Finder; and for several finished, Remove and Move to Trash. */
 export const TOOLBAR_PRIORITY: readonly ActionId[] = [
-  'pause',
   'resume',
+  'pause',
   'retry',
   'fix',
   'again',
@@ -158,15 +159,35 @@ export const TOOLBAR_PRIORITY: readonly ActionId[] = [
 /** How many go on the toolbar as buttons. */
 export const TOOLBAR_SLOTS = 2
 
+/** The ways to change what a download is doing. The toolbar takes only the first of these, so
+ * its second button is the way out rather than a second way to change it: a queued download has
+ * two of them (play starts it now, pause takes it out of the queue) and would otherwise spend
+ * both slots on itself and leave Cancel behind More. */
+const NEXT_STEP: ReadonlySet<ActionId> = new Set([
+  'resume',
+  'pause',
+  'retry',
+  'fix',
+  'again',
+  'open'
+])
+
 /** The toolbar's two buttons, and what's left for its More menu (the menu's own groups, less
  * the buttons). */
 export function splitToolbar(groups: AvailableAction[][]): {
   buttons: AvailableAction[]
   more: AvailableAction[][]
 } {
+  let tookNextStep = false
   const buttons = groups
     .flat()
     .sort((a, b) => TOOLBAR_PRIORITY.indexOf(a.id) - TOOLBAR_PRIORITY.indexOf(b.id))
+    .filter(({ id }) => {
+      if (!NEXT_STEP.has(id)) return true
+      if (tookNextStep) return false
+      tookNextStep = true
+      return true
+    })
     .slice(0, TOOLBAR_SLOTS)
   const shown = new Set(buttons.map(({ id }) => id))
   return {
@@ -177,8 +198,10 @@ export function splitToolbar(groups: AvailableAction[][]): {
   }
 }
 
-/** The single button a row shows when idle: the next step for that download, if it has one. */
-export const ROW_ACTIONS: readonly ActionId[] = ['pause', 'resume', 'retry', 'fix', 'again']
+/** The single button a row shows when idle: the next step for that download, if it has one.
+ * Resume comes before pause because a queued download takes both, and on one that isn't running
+ * the button to want is play. Pause is still there for it in the menu, and on its own screen. */
+export const ROW_ACTIONS: readonly ActionId[] = ['resume', 'pause', 'retry', 'fix', 'again']
 
 export function rowAction(item: DownloadItem): ActionId | null {
   return ROW_ACTIONS.find((id) => appliesTo[id](item)) ?? null

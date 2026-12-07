@@ -1709,6 +1709,17 @@ export class DownloadManager {
     const runtime = this.runtimes.get(id)
     if (!runtime || runtime.cancelPromise) return
     const { status, resumable } = runtime.state
+    // Waiting its turn is not the same as being paused, but pressing play means the same thing
+    // either way: start this one now. It goes straight to begin, which is what pump calls when
+    // the queue reaches a download by itself, so it starts exactly as the queue would start it -
+    // only without waiting for a place, since asking by hand is what Downloads at once doesn't
+    // govern. Start next stays what it was: a way to reorder the waiting, not to start them.
+    if (status === 'queued') {
+      // Off at the switch, it would only fail on being started.
+      if (runtime.kind === 'nzb' && !this.usenetOn) return
+      this.begin(runtime)
+      return
+    }
     if (status !== 'paused' && !(status === 'error' && resumable !== false)) return
 
     void this.resumeAfterVerifying(runtime, false)
