@@ -11,7 +11,7 @@ import { seededBytes } from './origin'
 const SIZE = 32 * BLOCK
 
 test.describe('restart @smoke', () => {
-  test('normal quit mid-download → relaunch paused → resume', async ({ plexo, serve }) => {
+  test('normal quit mid-download → relaunch carries on by itself', async ({ plexo, serve }) => {
     const origin = await serve({ size: SIZE })
     const reached = origin.hold(10 * BLOCK + 500)
     const id = await plexo.start(origin.url(), origin.sha256, { connections: 2 })
@@ -21,10 +21,34 @@ test.describe('restart @smoke', () => {
     origin.release()
     await plexo.launch()
 
+    // Quitting is Plexo stopping the download, not the person deciding to. So it takes up where
+    // it left off without anyone pressing play, and keeps the bytes it already had.
+    const restored = await plexo.currentHttp()
+    expect(restored?.id).toBe(id)
+    expect(restored?.status).not.toBe('paused')
+    expect(restored?.bytesDownloaded).toBeGreaterThan(0)
+
+    await plexo.waitForHttpStatus('completed')
+  })
+
+  test('paused by hand → relaunch stays paused', async ({ plexo, serve }) => {
+    const origin = await serve({ size: SIZE })
+    const reached = origin.hold(8 * BLOCK)
+    const id = await plexo.start(origin.url(), origin.sha256, { connections: 2 })
+    await reached
+    await plexo.api.pauseDownload(id)
+    await plexo.waitForHttpStatus('paused')
+
+    await plexo.quit()
+    origin.release()
+    await plexo.launch()
+
+    // A pause they asked for is a decision, so it outlives the relaunch and nothing starts it.
     const restored = await plexo.currentHttp()
     expect(restored?.id).toBe(id)
     expect(restored?.status).toBe('paused')
-    expect(restored?.bytesDownloaded).toBeGreaterThan(0)
+    await plexo.page.waitForTimeout(1500)
+    expect((await plexo.currentHttp())?.status).toBe('paused')
 
     await plexo.api.resumeDownload(id)
     await plexo.waitForHttpStatus('completed')
@@ -47,11 +71,11 @@ test.describe('crash (SIGKILL) and recover @smoke', () => {
       origin.release()
       await plexo.launch()
 
+      // Nothing about a power cut says stop, so it carries on without being asked.
       const restored = await plexo.currentHttp()
       expect(restored?.id).toBe(id)
-      expect(restored?.status).toBe('paused')
+      expect(restored?.status).not.toBe('paused')
 
-      await plexo.api.resumeDownload(id)
       await plexo.waitForHttpStatus('completed')
     })
   }

@@ -309,7 +309,8 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
   })
 
   handle('pauseDownload', async (_event, id) => {
-    await manager.pause(id)
+    // Asked for by hand, so it stays paused through a relaunch.
+    await manager.pause(id, false, true)
   })
 
   handle('resumeDownload', async (_event, id) => {

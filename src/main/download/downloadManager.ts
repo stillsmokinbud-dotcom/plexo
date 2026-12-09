@@ -1160,7 +1160,11 @@ export class DownloadManager {
       }
     }
 
-    if (state.status === 'paused' && state.scheduled === true) {
+    // Back in the queue unless the person put it down. Plexo pauses downloads itself to quit,
+    // and a crash or a power cut leaves them saved as still downloading - none of that is a
+    // decision to stop, so those pick up where they left off and the queue feeds them one at a
+    // time as usual. A pause they pressed is a decision, and it survives the relaunch.
+    if (state.status === 'paused' && (state.scheduled === true || !state.pausedByUser)) {
       state.status = 'queued'
       state.queuedAt = persisted.state.queuedAt ?? state.startedAt
     }
@@ -1454,7 +1458,10 @@ export class DownloadManager {
     runtime.runPromise = this.run(runtime).finally(() => this.pump())
   }
 
-  async pause(id: string, forSchedule = false): Promise<void> {
+  /** `byUser` is the person pressing pause, as against Plexo stopping the download itself to
+   * quit, to wait for a network or to swap a link. Only theirs is meant to last: see restoreOne,
+   * which puts everything else back in the queue after a relaunch. */
+  async pause(id: string, forSchedule = false, byUser = false): Promise<void> {
     const runtime = this.runtimes.get(id)
     if (runtime?.state.status === 'queued') {
       if (forSchedule) {
@@ -1463,6 +1470,7 @@ export class DownloadManager {
       }
       runtime.state.scheduled = undefined
       runtime.state.status = 'paused'
+      runtime.state.pausedByUser = byUser || undefined
       runtime.state.queuedAt = undefined
       runtime.state.pausedAt ??= Date.now()
       this.pausedInSession.add(id)
@@ -1479,6 +1487,7 @@ export class DownloadManager {
     } else {
       runtime.state.status = 'paused'
       runtime.state.scheduled = undefined
+      runtime.state.pausedByUser = byUser || undefined
       this.pausedInSession.add(id)
     }
     runtime.state.pausedAt = Date.now()
@@ -1818,6 +1827,8 @@ export class DownloadManager {
     }
     this.pausedInSession.delete(runtime.state.id)
     runtime.state.scheduled = this.downloadSchedule?.enabled || undefined
+    // Running again, so whatever pause it came out of is spent.
+    runtime.state.pausedByUser = undefined
     const { networks } = runtime.state
     runtime.state.status = 'downloading'
     runtime.state.queuedAt = undefined

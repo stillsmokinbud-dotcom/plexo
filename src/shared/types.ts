@@ -334,6 +334,10 @@ interface DownloadStateBase {
   startedAt: number
   /** Enrolled in the scheduled queue; survives relaunches until manually paused. */
   scheduled?: boolean
+  /** Paused because the person pressed pause, rather than because Plexo stopped it: quitting,
+   * losing the last network, a crash or the power going out. Only a pause they asked for should
+   * outlive a relaunch, so this is what tells the two apart when the download is restored. */
+  pausedByUser?: boolean
   /** While queued: its place in the queue, lowest first. */
   queuedAt?: number
   pausedAt?: number

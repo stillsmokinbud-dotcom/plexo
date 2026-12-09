@@ -267,8 +267,9 @@ test.describe('window close with active downloads @smoke', () => {
     expect(windowCount, 'window remains open in background').toBe(1)
 
     await plexo.relaunch()
+    // Quitting stopped it, nobody paused it, so it takes itself up again on the way back.
     const current = await plexo.currentHttp()
-    expect(current?.status).toBe('paused')
+    expect(current?.status).not.toBe('paused')
     origin.release()
   })
 })
