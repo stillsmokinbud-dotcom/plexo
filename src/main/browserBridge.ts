@@ -233,7 +233,13 @@ async function add(
   // The extension gave up and the browser kept the download: adding it too would make two. From
   // here on nothing awaits, so the answer can't come after the extension has stopped waiting.
   if (res.writableEnded || res.destroyed) return
-  if (typeof probe === 'string') return keep(probe)
+  // A check that failed is no reason to hand the file back: archive.org and others refuse or
+  // stall now and then and answer a minute later, and a download left to the browser loses both
+  // networks. Taken unchecked, New download checks it again, with the browser's sign-in, until
+  // the server answers.
+  if (typeof probe === 'string') {
+    return hold({ url: request.url, browser: request.browser, from: request.browser?.name })
+  }
   if (
     probe.kind === 'http' &&
     request.minBytes !== undefined &&

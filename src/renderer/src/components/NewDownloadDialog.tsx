@@ -43,6 +43,10 @@ type ProbeState =
   | { status: 'error'; message: string }
 
 const PROBE_DEBOUNCE_MS = 600
+// A link the browser handed over that its server refused or let stall is checked again on its
+// own: such refusals pass within minutes, and the browser has already let go of the file.
+const RECHECK_MS = 15_000
+const RECHECKS = 40
 
 type StreamsChoice = 'auto' | number
 /** Streams per network the user can pick instead of Auto. */
@@ -141,6 +145,8 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
   const [batchSkipped, setBatchSkipped] = useState(0)
   const [batchFailed, setBatchFailed] = useState<{ url: string; why: string }[]>([])
   const [probe, setProbe] = useState<ProbeState>({ status: 'idle' })
+  // How many times a browser's link has been checked again after its server said no.
+  const [rechecks, setRechecks] = useState(0)
   // Tracks deselections rather than selections, so a newly-detected interface starts selected.
   // Starts from the last download's pick: the networks it left out are saved as `off`.
   const [deselectedInterfaceIds, setDeselectedInterfaceIds] = useState<string[]>(() =>
@@ -175,6 +181,12 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
       .catch(() => {})
   }, [setUrl])
 
+  // A different link starts its own count.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setRechecks(0)
+  }, [url])
+
   useEffect(() => {
     const trimmed = url.trim()
     if (!trimmed) {
@@ -207,6 +219,7 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
         now.status === 'probing' ? { status: 'probing', noPeersYet: status.noPeersYet } : now
       )
     })
+    let retry: ReturnType<typeof setTimeout> | undefined
     const timer = setTimeout(async () => {
       try {
         const result = await window.plexo.probeUrl(trimmed)
@@ -214,16 +227,23 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
         setProbe({ status: 'ready', result })
       } catch (error) {
         if (stale) return
-        setProbe({ status: 'error', message: describeError(error) })
+        const message = describeError(error)
+        if (!given || rechecks >= RECHECKS) {
+          setProbe({ status: 'error', message })
+          return
+        }
+        setProbe({ status: 'error', message: `${message} Trying again in a moment…` })
+        retry = setTimeout(() => !stale && setRechecks((count) => count + 1), RECHECK_MS)
       }
     }, PROBE_DEBOUNCE_MS)
 
     return () => {
       stale = true
       clearTimeout(timer)
+      clearTimeout(retry)
       stopListening()
     }
-  }, [url, dropLink])
+  }, [url, dropLink, rechecks])
 
   const ready = probe.status === 'ready' ? probe.result : null
   const torrent = ready?.kind === 'torrent' ? ready.torrent : null

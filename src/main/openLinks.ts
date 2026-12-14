@@ -115,6 +115,13 @@ export function pendingLink(id: string): Offer | undefined {
   return links.get(id)
 }
 
+/** The browser's sign-in for a link the browser handed over unchecked, so checking it again
+ * goes the way the browser would have. */
+export function browserFor(url: string): BrowserContext | undefined {
+  for (const offer of links.values()) if (offer.url === url && offer.browser) return offer.browser
+  return undefined
+}
+
 export function releaseLink(id: string): void {
   links.delete(id)
 }

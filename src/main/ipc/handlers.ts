@@ -36,7 +36,7 @@ import {
 import { onMagnetCheckStatus } from '../download/torrent/metadata'
 import { testKnobs } from '../testKnobs'
 import { deviceBindingSupported } from '../network/deviceBinding'
-import { pendingLink, pendingLinks, releaseLink } from '../openLinks'
+import { browserFor, pendingLink, pendingLinks, releaseLink } from '../openLinks'
 import { NetworkMonitor } from '../network/interfaces'
 import {
   canSealPasswords,
@@ -224,7 +224,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
     await openNetworkSettings()
   })
 
-  handle('probeUrl', async (_event, url) => probeUrl(url))
+  handle('probeUrl', async (_event, url) => probeUrl(url, browserFor(url)))
   onMagnetCheckStatus((status) => {
     const window = getWindow()
     if (window && !window.isDestroyed())
