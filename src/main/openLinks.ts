@@ -118,7 +118,12 @@ export function pendingLink(id: string): Offer | undefined {
 /** The browser's sign-in for a link the browser handed over unchecked, so checking it again
  * goes the way the browser would have. */
 export function browserFor(url: string): BrowserContext | undefined {
-  for (const offer of links.values()) if (offer.url === url && offer.browser) return offer.browser
+  for (const offer of links.values()) {
+    if (!offer.browser) continue
+    // A selection's links all come with the one sign-in the browser sent for them, not only
+    // the first, which is the one the offer is named by.
+    if (offer.url === url || offer.batch?.includes(url)) return offer.browser
+  }
   return undefined
 }
 

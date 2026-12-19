@@ -166,6 +166,17 @@ function linksInSelection(): string[] {
   return [...new Set(found)]
 }
 
+/**
+ * A listing that puts a "see what's inside" link beside each archive, as archive.org's "View
+ * Contents" does, links the archive's own address with a slash on the end. That page is no
+ * download: when the file itself is in the same selection, the slashed copy is dropped, so four
+ * highlighted rows are four downloads, not eight.
+ */
+function withoutContentsPages(urls: string[]): string[] {
+  const all = new Set(urls)
+  return urls.filter((url) => !(url.endsWith('/') && all.has(url.slice(0, -1))))
+}
+
 /** The links a user highlighted, sent as one list. */
 async function sendSelection(
   info: chrome.contextMenus.OnClickData,
@@ -185,6 +196,7 @@ async function sendSelection(
   } catch {
     urls = []
   }
+  urls = withoutContentsPages(urls)
   // The same sites the user has told the extension to leave alone.
   const { sites } = await loadSettings()
   const kept = urls

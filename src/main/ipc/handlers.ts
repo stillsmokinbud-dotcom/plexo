@@ -277,7 +277,15 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
 
   // The browser's sign-in is attached here, so it never passes through the window.
   handle('startDownload', async (_event, request, linkId) => {
-    const browser = linkId === undefined ? undefined : pendingLink(linkId)?.browser
+    // A selection's links start one by one without a link id; each carries the browser's
+    // sign-in all the same, or a site that wants one (archive.org, for some items) refuses
+    // every file but the first.
+    const browser =
+      linkId === undefined
+        ? request.kind === 'http'
+          ? browserFor(request.requestedUrl ?? request.url)
+          : undefined
+        : pendingLink(linkId)?.browser
     const id = await manager.start(
       browser && request.kind === 'http' ? { ...request, browser } : request
     )
