@@ -139,10 +139,22 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
   // A list pasted in at once (one link a line). Kept apart from `url`, which is the single link
   // the dialog checks and describes: a list isn't checked ahead of time, because that would be a
   // request per link before anything has started, and the list is usually long.
-  const [batch, setBatch] = useState<string[] | null>(null)
+  // A selection handed over by the extension arrives as a list too, and is treated exactly as a
+  // pasted one from here on, housekeeping links and all. Read as the form mounts, since the form
+  // is remade for each link shown.
+  // Read once, as the form mounts: the form is remade for each link shown, and the store has
+  // already been set by then.
+  const [handedOver] = useState(() => {
+    const given = useAppStore.getState().draftBatch
+    if (!given) return null
+    const wanted = given.filter((link) => !isJunkLink(link))
+    const kept = wanted.length > 0 ? wanted : given
+    return { kept, skipped: given.length - kept.length }
+  })
+  const [batch, setBatch] = useState<string[] | null>(handedOver?.kept ?? null)
   const [batchDone, setBatchDone] = useState(0)
   /** How many pasted links were the host's housekeeping and were left out. */
-  const [batchSkipped, setBatchSkipped] = useState(0)
+  const [batchSkipped, setBatchSkipped] = useState(handedOver?.skipped ?? 0)
   const [batchFailed, setBatchFailed] = useState<{ url: string; why: string }[]>([])
   const [probe, setProbe] = useState<ProbeState>({ status: 'idle' })
   // How many times a browser's link has been checked again after its server said no.
@@ -624,7 +636,7 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
           <div className="flex flex-col gap-2 rounded-[9px] border border-input bg-[var(--input-bg)] px-3 py-2.5">
             <div className="flex items-center gap-2">
               <span className="text-[13px] font-medium text-foreground">
-                {batch.length} links pasted
+                {batch.length} links {handedOver ? 'from your selection' : 'pasted'}
                 {batchSkipped > 0 &&
                   `, ${batchSkipped} skipped: ${batchSkipped === 1 ? 'it is' : 'they are'} the site’s own metadata, not ${batchSkipped === 1 ? 'a file' : 'files'} you asked for`}
               </span>

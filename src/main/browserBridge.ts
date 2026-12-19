@@ -6,6 +6,8 @@ import {
   BRIDGE_API,
   BRIDGE_DEADLINE_MS,
   BRIDGE_PORTS,
+  MAX_SELECTION_LINKS,
+  type BridgeAddLinksRequest,
   type BridgeAddRequest,
   type BridgeHandoff,
   type BridgePing
@@ -119,6 +121,12 @@ async function handle(req: IncomingMessage, res: ServerResponse, port: number): 
     if (!request) return end(res, 400, cors)
     noteExtension()
     return add(request, res, cors)
+  }
+  if (req.method === 'POST' && path === '/add-links') {
+    const request = addLinksRequestFrom(await readJson(req))
+    if (!request) return end(res, 400, cors)
+    noteExtension()
+    return addLinks(request, res, cors)
   }
   if (req.method === 'POST' && path === '/confirm') {
     const body = await readJson(req)
@@ -256,6 +264,44 @@ async function add(
     signedInTo: signedInTo(request, probe),
     resumes: probe.kind === 'http' ? host.manager.failedMatch(probe) : undefined
   })
+}
+
+function addLinksRequestFrom(body: unknown): BridgeAddLinksRequest | null {
+  if (typeof body !== 'object' || body === null) return null
+  const { urls, browser, pageUrl } = body as Record<string, unknown>
+  if (!Array.isArray(urls)) return null
+  const seen = new Set<string>()
+  for (const candidate of urls) {
+    if (typeof candidate !== 'string') continue
+    if (candidate.length > 8192 || !/^(https?:\/\/|magnet:\?)/i.test(candidate)) continue
+    seen.add(candidate)
+    if (seen.size >= MAX_SELECTION_LINKS) break
+  }
+  if (seen.size === 0) return null
+  return {
+    urls: [...seen],
+    browser: browserContextFrom(browser) ?? undefined,
+    pageUrl: typeof pageUrl === 'string' ? pageUrl : undefined
+  }
+}
+
+/** A selection's links, taken together and none of them checked: see BridgeAddLinksRequest.
+ * There is no browser copy to race here, so this can answer at once. */
+function addLinks(
+  request: BridgeAddLinksRequest,
+  res: ServerResponse,
+  cors: Record<string, string>
+): void {
+  if (!host) return end(res, 503, cors)
+  const token = randomUUID()
+  handoffs.set(token, {
+    url: request.urls[0],
+    batch: request.urls,
+    browser: request.browser,
+    from: request.browser?.name
+  })
+  setTimeout(() => handoffs.delete(token), HANDOFF_MS).unref()
+  json(res, 200, cors, { token } satisfies BridgeHandoff)
 }
 
 /** The page's site rather than the file's, which is often a CDN's: drive.google.com, not

@@ -19,7 +19,20 @@
       "32": "icons/icon-32.png"
     }
   },
-  "options_ui": { "page": "options.html", "open_in_tab": true },
-  "permissions": ["alarms", "downloads", "contextMenus", "cookies", "storage", "tabs"],
-  "host_permissions": ["<all_urls>"]
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "permissions": [
+    "alarms",
+    "downloads",
+    "contextMenus",
+    "cookies",
+    "storage",
+    "tabs",
+    "scripting"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ]
 }

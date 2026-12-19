@@ -65,6 +65,10 @@ interface AppStore {
 
   /** Lifted out of the Idle screen so it survives a swap to/from the No-connections screen. */
   draftUrl: string
+  /** The links of a handed-over selection, for New download to open as a list. Null for an
+   * ordinary single link. Read once as the form mounts, which is why it lives here and not in
+   * the form: the form is remade for each link shown. */
+  draftBatch: string[] | null
   /** Handed-over links stacked in New download, oldest first. */
   links: PendingLink[]
   /** Null while New download shows a link typed or pasted there instead. Links are named by
@@ -173,6 +177,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   speedUnit: initial.speedUnit,
 
   draftUrl: '',
+  draftBatch: null,
   links: [],
   shownId: null,
   formKey: 0,
@@ -280,7 +285,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   showLink: (id) => {
     const link = get().links.find((candidate) => candidate.id === id)
-    if (link) set({ shownId: id, draftUrl: link.url, formKey: get().formKey + 1 })
+    // A selection's links open as a list, so the single-link field stays empty for them.
+    if (link)
+      set({
+        shownId: id,
+        draftUrl: link.batch ? '' : link.url,
+        draftBatch: link.batch ?? null,
+        formKey: get().formKey + 1
+      })
   },
 
   finishLink: (id, started) => {
@@ -288,7 +300,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     get().dropLink(id, started)
     if (!wasShown) return
     const left = get().links
-    set({ draftUrl: '' })
+    set({ draftUrl: '', draftBatch: null })
     if (left.length > 0) get().showLink(left[left.length - 1].id)
     else set({ newDownloadOpen: false })
   },

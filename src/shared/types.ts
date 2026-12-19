@@ -682,6 +682,11 @@ export interface BrowserContext {
 export interface PendingLink {
   id: string
   url: string
+  /** Several links handed over at once — the links inside a selection on a page, sent by the
+   * extension. New download takes these the way it takes a pasted list: no link is checked
+   * ahead of time, because that would be a request per link before anything has started, and
+   * one press starts the lot. `url` is the first of them, for anything that needs just one. */
+  batch?: string[]
   /** Reused by New download: checking a single-use link again would spend it. */
   probe?: ProbeResult
   from?: string

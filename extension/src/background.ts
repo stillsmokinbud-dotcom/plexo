@@ -1,9 +1,14 @@
 import { api } from './api'
-import type { BridgeAddRequest } from '../../src/shared/browserBridge'
-import { browserContext, confirm, reach, send, storeOf, wake, type Reach } from './plexo'
+import {
+  MAX_SELECTION_LINKS,
+  type BridgeAddLinksRequest,
+  type BridgeAddRequest
+} from '../../src/shared/browserBridge'
+import { browserContext, confirm, reach, send, sendLinks, storeOf, wake, type Reach } from './plexo'
 import { excluded, loadSettings } from './settings'
 
 const MENU_ID = 'download-with-plexo'
+const SELECTION_MENU_ID = 'download-selection-with-plexo'
 // Plexo can't tell the extension it has quit, so the toolbar icon checks on a timer.
 const CHECK_ALARM = 'check-plexo'
 
@@ -113,11 +118,86 @@ function setUp(): void {
 }
 
 function createMenu(): void {
-  void api.contextMenus
-    .removeAll()
-    .then(() =>
-      api.contextMenus.create({ id: MENU_ID, title: 'Download with Plexo', contexts: ['link'] })
-    )
+  void api.contextMenus.removeAll().then(() => {
+    api.contextMenus.create({ id: MENU_ID, title: 'Download with Plexo', contexts: ['link'] })
+    // Shown on any selection, because whether it holds links can only be known by looking in the
+    // page, and the menu has to be built before the user right-clicks. Picked with nothing in it,
+    // it says so rather than doing nothing.
+    api.contextMenus.create({
+      id: SELECTION_MENU_ID,
+      title: 'Download all links with Plexo',
+      contexts: ['selection']
+    })
+  })
+}
+
+/**
+ * Runs in the page: every link inside what the user highlighted, in the order they appear.
+ *
+ * A selection is a range over the document, not a list of elements, so the links are found by
+ * walking the anchors and asking the selection whether it holds each one. `containsNode` with
+ * `partialContainment` catches the first and last rows of a drag, which are usually only half
+ * selected — dragging down a listing almost never starts and ends exactly on a row boundary, and
+ * those two are as wanted as the rest.
+ *
+ * `href` is read as a property rather than an attribute, so the browser has already resolved it
+ * against the page: a listing's links are nearly always relative.
+ */
+function linksInSelection(): string[] {
+  const selection = window.getSelection()
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return []
+  const found: string[] = []
+  for (const anchor of document.querySelectorAll('a[href]')) {
+    const { href } = anchor as HTMLAnchorElement
+    if (!/^(https?:|magnet:)/i.test(href)) continue
+    let inside = false
+    for (let index = 0; index < selection.rangeCount && !inside; index++) {
+      try {
+        inside = selection.getRangeAt(index).intersectsNode(anchor)
+      } catch {
+        inside = false
+      }
+    }
+    if (inside) found.push(href)
+  }
+  return [...new Set(found)]
+}
+
+/** The links a user highlighted, sent as one list. */
+async function sendSelection(
+  info: chrome.contextMenus.OnClickData,
+  tab?: chrome.tabs.Tab
+): Promise<void> {
+  const tabId = tab?.id
+  if (tabId === undefined) return
+  let urls: string[] = []
+  try {
+    const results = await api.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      func: linksInSelection
+    })
+    // allFrames because a listing is often inside an iframe; only the frame with the selection
+    // returns anything, and a page may legitimately have one selection per frame.
+    urls = [...new Set(results.flatMap((result) => (result.result as string[] | undefined) ?? []))]
+  } catch {
+    urls = []
+  }
+  // The same sites the user has told the extension to leave alone.
+  const { sites } = await loadSettings()
+  const kept = urls
+    .filter((url) => !excluded(sites, [url, info.pageUrl]))
+    .slice(0, MAX_SELECTION_LINKS)
+  if (kept.length === 0) return void showState('closed')
+
+  const request: BridgeAddLinksRequest = {
+    urls: kept,
+    browser: await browserContext(kept, tab && storeOf(tab), info.pageUrl),
+    pageUrl: info.pageUrl
+  }
+  let sent = await sendLinks(request)
+  if (sent === 'closed' && (await wake())) sent = await sendLinks(request)
+  const shown = typeof sent !== 'string' && (await confirm(sent))
+  await showState(shown ? 'ok' : undefined)
 }
 
 api.runtime.onInstalled.addListener(setUp)
@@ -127,6 +207,7 @@ api.alarms.onAlarm.addListener((alarm) => {
 })
 api.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === MENU_ID) void sendLink(info, tab)
+  if (info.menuItemId === SELECTION_MENU_ID) void sendSelection(info, tab)
 })
 api.tabs.onCreated.addListener((tab) => {
   if (tab.id !== undefined) openedAt.set(tab.id, Date.now())

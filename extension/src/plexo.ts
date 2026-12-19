@@ -3,6 +3,7 @@ import {
   BRIDGE_API,
   BRIDGE_DEADLINE_MS,
   BRIDGE_PORTS,
+  type BridgeAddLinksRequest,
   type BridgeAddRequest,
   type BridgeHandoff,
   type BridgePing
@@ -63,6 +64,26 @@ export async function send(request: BridgeAddRequest): Promise<Handoff | 'kept' 
     return { port, token }
   } catch (error) {
     return error instanceof DOMException && error.name === 'TimeoutError' ? 'kept' : 'closed'
+  }
+}
+
+/** A selection's links, sent together. Nothing is checked ahead of time and the browser never had
+ * a copy of these, so unlike send() there is no race to lose: it answers at once or not at all. */
+export async function sendLinks(request: BridgeAddLinksRequest): Promise<Handoff | 'closed'> {
+  if ((await reach()) !== 'ok' || found === null) return 'closed'
+  const port = found
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/add-links`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+      signal: AbortSignal.timeout(BRIDGE_DEADLINE_MS + 2000)
+    })
+    if (!response.ok) return 'closed'
+    const { token } = (await response.json()) as BridgeHandoff
+    return { port, token }
+  } catch {
+    return 'closed'
   }
 }
 
