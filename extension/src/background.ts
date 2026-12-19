@@ -48,7 +48,10 @@ async function capture(item: chrome.downloads.DownloadItem): Promise<boolean> {
     // Chrome and Firefox both give a path here.
     fileName: item.filename.split(/[\\/]/).pop() || undefined
   }
-  const handoff = await send(request)
+  let handoff = await send(request)
+  // Closed, and the user has asked for it to be started rather than have the browser keep the
+  // download. Tried once: if it still cannot be reached, the browser keeps it as before.
+  if (handoff === 'closed' && settings.startPlexo && (await wake())) handoff = await send(request)
   if (typeof handoff === 'string') {
     if (handoff === 'closed') await showState('closed')
     return false

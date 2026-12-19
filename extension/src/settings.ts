@@ -4,13 +4,18 @@ export interface Settings {
   sites: string[]
   skipSmall: boolean
   minMegabytes: number
+  /** Start Plexo when a download is caught and it isn't running. Off by default: a browser that
+   * opens an app every time anything downloads is a surprise, and the right-click menu already
+   * starts Plexo, because picking it says plainly that is where the download should go. */
+  startPlexo: boolean
 }
 
 const DEFAULTS: Settings = {
   capture: true,
   sites: [],
   skipSmall: false,
-  minMegabytes: 1
+  minMegabytes: 1,
+  startPlexo: false
 }
 
 export async function loadSettings(): Promise<Settings> {

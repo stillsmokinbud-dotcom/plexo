@@ -8,6 +8,7 @@ async function render(): Promise<void> {
   const settings = await loadSettings()
   element<HTMLInputElement>('capture').checked = settings.capture
   element<HTMLInputElement>('skip-small').checked = settings.skipSmall
+  element<HTMLInputElement>('start-plexo').checked = settings.startPlexo
   const minimum = element<HTMLInputElement>('min-mb')
   minimum.value = String(settings.minMegabytes)
   minimum.disabled = !settings.skipSmall
@@ -52,6 +53,9 @@ element<HTMLInputElement>('capture').addEventListener('change', (event) => {
 })
 element<HTMLInputElement>('skip-small').addEventListener('change', (event) => {
   void saveSettings({ skipSmall: (event.target as HTMLInputElement).checked })
+})
+element<HTMLInputElement>('start-plexo').addEventListener('change', (event) => {
+  void saveSettings({ startPlexo: (event.target as HTMLInputElement).checked })
 })
 element<HTMLInputElement>('min-mb').addEventListener('change', (event) => {
   const megabytes = Math.round(Number((event.target as HTMLInputElement).value))
