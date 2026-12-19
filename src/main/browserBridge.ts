@@ -23,7 +23,11 @@ import { loadSettings, saveSettings } from './settings'
 // here starts a download without the user, web pages can't get in (see handle), and a program on
 // this computer could already do more.
 
-const MAX_BODY_BYTES = 64 * 1024
+// Sized for the largest thing the extension sends: a selection's links, up to
+// MAX_SELECTION_LINKS of them, each up to the 8 KB a URL may be, plus the page's cookies. 64 KB
+// was plenty while a request only ever carried one download, and silently refused a few hundred
+// links - the browser got a 400 and the user got a Plexo that opened with nothing in it.
+const MAX_BODY_BYTES = 2 * 1024 * 1024
 // The extension confirms within milliseconds of an answer; an unconfirmed offer is dropped.
 const HANDOFF_MS = 15_000
 // Any extension's origin: Firefox gives each install its own id, so ours can't be pinned.

@@ -96,4 +96,23 @@ test.describe('links handed over from a selection', () => {
 
     await expect(plexo.page.getByText(/1 skipped/)).toBeVisible()
   })
+
+  test('a long listing goes over in one piece', async ({ plexo, serve }) => {
+    const origin = await serve({ size: 2048 })
+    const base = origin.url().replace(/\/[^/]*$/, '')
+    // As long as a real listing's, which is the point: the limit this ran into is on the size of
+    // the request, not the number of links. Sent one at a time they were fine; sent together they
+    // ran past what the bridge would accept and were refused, so Plexo opened with nothing in it.
+    const many = Array.from(
+      { length: 500 },
+      (_, index) =>
+        `${base}/view_archive.php?archive=/18/items/Some%20Collection%20%28DLC%29%282019%29/` +
+        `Some%20Collection%20(DLC)(2019)/Some%20Game%20With%20A%20Long%20Name%20` +
+        `(USA,%20Europe)%20(En,Fr,De,Es,It)%20[${index}].zip`
+    )
+    expect(JSON.stringify({ urls: many }).length).toBeGreaterThan(64 * 1024)
+
+    await handOver(plexo, many, 500)
+    await expect(plexo.page.getByRole('button', { name: 'Download 500 files' })).toBeVisible()
+  })
 })
