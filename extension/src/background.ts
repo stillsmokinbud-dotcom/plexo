@@ -192,9 +192,22 @@ async function sendSelection(
     .slice(0, MAX_SELECTION_LINKS)
   if (kept.length === 0) return void showState('closed')
 
+  // One link per site, not every link. Cookies belong to a site, and a page of links is nearly
+  // always one site, so asking for each link's cookies in turn would be hundreds of requests
+  // before anything was sent - the very wait this whole feature exists to spare.
+  const perSite = new Map<string, string>()
+  for (const url of kept) {
+    try {
+      const { origin } = new URL(url)
+      if (!perSite.has(origin)) perSite.set(origin, url)
+    } catch {
+      // Not a URL we can read a site from; it still goes in urls below.
+    }
+  }
+
   const request: BridgeAddLinksRequest = {
     urls: kept,
-    browser: await browserContext(kept, tab && storeOf(tab), info.pageUrl),
+    browser: await browserContext([...perSite.values()], tab && storeOf(tab), info.pageUrl),
     pageUrl: info.pageUrl
   }
   let sent = await sendLinks(request)
